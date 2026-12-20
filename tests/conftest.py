@@ -1,0 +1,106 @@
+import json
+import os
+import shutil
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+import pytest
+
+REPO = Path(__file__).resolve().parent.parent
+TEMPLATE = REPO / "vault"
+
+
+class Env:
+    """A throwaway vault, home folder and git setup for one test."""
+
+    def __init__(self, tmp: Path):
+        self.tmp = tmp
+        self.home = tmp / "home"
+        self.home.mkdir()
+        self.vault = tmp / "Midgard"
+        shutil.copytree(TEMPLATE, self.vault, ignore=shutil.ignore_patterns("__pycache__"))
+        gitconfig = tmp / "gitconfig"
+        gitconfig.write_text("[user]\n\tname = Test\n\temail = test@example.com\n"
+                             "[commit]\n\tgpgsign = false\n[init]\n\tdefaultBranch = main\n")
+        self.env = {k: v for k, v in os.environ.items()
+                    if not k.startswith(("GIT_CONFIG", "CLAUDE_CODE", "MIDGARD"))}
+        self.env.update(HOME=str(self.home), USERPROFILE=str(self.home),
+                        GIT_CONFIG_GLOBAL=str(gitconfig), GIT_CONFIG_NOSYSTEM="1",
+                        GIT_TERMINAL_PROMPT="0")
+
+    @property
+    def script(self) -> Path:
+        return self.vault / "_system" / "midgard.py"
+
+    def midgard(self, *args, stdin=None, env=None, cwd=None, check=True):
+        e = dict(self.env, **(env or {}))
+        r = subprocess.run([sys.executable, str(self.script), *args], input=stdin, env=e,
+                           capture_output=True, text=True, cwd=cwd or str(self.tmp))
+        if check and r.returncode != 0:
+            raise AssertionError(f"midgard {args} failed:\n{r.stdout}\n{r.stderr}")
+        return r
+
+    def install(self, *args, check=True):
+        r = subprocess.run([sys.executable, str(self.vault / "_system" / "install.py"), *args,
+                            "--claude-dir", str(self.home / ".claude"), "--no-schedule"],
+                           env=self.env, capture_output=True, text=True, cwd=str(self.tmp))
+        if check and r.returncode != 0:
+            raise AssertionError(f"install {args} failed:\n{r.stdout}\n{r.stderr}")
+        return r
+
+    def init(self, repo="alex/midgard"):
+        return self.install("--init", "--owner", "Alex", "--memory-repo", repo, "--timezone", "UTC")
+
+    def git(self, *args, cwd):
+        return subprocess.run(["git", *args], cwd=str(cwd), env=self.env, check=True,
+                              capture_output=True, text=True).stdout.strip()
+
+    def make_repo(self, name: str, remote: str) -> Path:
+        d = self.tmp / name
+        d.mkdir()
+        self.git("init", "-q", cwd=d)
+        self.git("remote", "add", "origin", remote, cwd=d)
+        return d
+
+    def register(self, remote_key: str, project: str) -> None:
+        reg = self.vault / "Projects" / "_registry.md"
+        reg.write_text(reg.read_text() + f"| {remote_key} | {project} |\n")
+
+    def config(self) -> dict:
+        return json.loads((self.vault / "_system" / "config.json").read_text())
+
+    def transcript(self, entries) -> Path:
+        p = self.tmp / f"t{time.time_ns()}.jsonl"
+        p.write_text("\n".join(json.dumps(e) for e in entries))
+        return p
+
+    def wait_for(self, pattern: str, timeout=20):
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            hits = list((self.vault / "Daily").glob(pattern))
+            if hits:
+                time.sleep(0.3)
+                return hits
+            time.sleep(0.2)
+        log = self.home / ".midgard" / "midgard.log"
+        raise AssertionError(f"no file matching {pattern}; log:\n{log.read_text() if log.exists() else '(none)'}")
+
+
+@pytest.fixture
+def env(tmp_path):
+    return Env(tmp_path)
+
+
+def user(text, ts, cwd=None):
+    e = {"type": "user", "timestamp": ts, "message": {"role": "user", "content": text}}
+    if cwd:
+        e["cwd"] = cwd
+    return e
+
+
+def edit(path, ts):
+    return {"type": "assistant", "timestamp": ts,
+            "message": {"role": "assistant", "content": [{"type": "tool_use", "name": "Edit",
+                                                          "input": {"file_path": path}}]}}
