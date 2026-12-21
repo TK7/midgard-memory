@@ -58,6 +58,6 @@ Version 0.1. The author uses it daily with Obsidian Sync, a Mac as the sync comp
 
 ## Credit
 
-Created by Jay Nerger ([TK7](https://github.com/TK7)). The idea of an Obsidian vault as a second brain for Claude was inspired by Jared Kerdsri's article ["My Brain Is a Markdown File: How I Use Obsidian + Claude as a Second Mind"](https://jiradett.medium.com/my-brain-is-a-markdown-file-how-i-use-obsidian-claude-as-a-second-mind-ead7737635e2).
+Created by Jay Nerger ([TK7](https://github.com/TK7)). The idea of an Obsidian vault as a second brain for Claude was inspired by Jiradett Kerdsri's article ["My Brain Is a Markdown File: How I Use Obsidian + Claude as a Second Mind"](https://jiradett.medium.com/my-brain-is-a-markdown-file-how-i-use-obsidian-claude-as-a-second-mind-ead7737635e2).
 
 MIT licensed; see [LICENSE](LICENSE).
