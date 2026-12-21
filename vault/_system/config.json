@@ -1,0 +1,13 @@
+{
+  "owner_name": "",
+  "memory_repo": "",
+  "timezone": "",
+  "summary_model": "sonnet",
+  "global_cap": 200,
+  "project_cap": 150,
+  "recent_threads": 3,
+  "review_day": "sunday",
+  "review_time": "18:40",
+  "git_dir": "~/.midgard/git",
+  "sync_host": ""
+}

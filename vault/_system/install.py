@@ -1,0 +1,456 @@
+#!/usr/bin/env python3
+"""Set up Midgard on this computer. Safe to rerun.
+
+    python3 install.py --init           first time only: owner name, memory repo, timezone
+    python3 install.py                  wire Claude Code on this computer to the vault
+    python3 install.py --git-sync URL   make this the one computer that syncs the vault with
+                                        GitHub every 5 minutes (vault in a synced folder)
+    python3 install.py --git-only       the vault is itself a git clone: sync it every 5 minutes
+    python3 install.py --reviews        run the weekly review on a schedule with `claude -p`
+    python3 install.py --dry-run        show what would change
+    python3 install.py --uninstall      remove everything this script added on this computer
+
+On Windows use `python` instead of `python3`.
+
+It touches three things in ~/.claude, backing each up first:
+  CLAUDE.md      a marked block that imports the vault's Memory.md
+  settings.json  SessionStart and SessionEnd hooks that run _system/midgard.py
+  commands/      /log, /promote and /register-project
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import platform
+import shutil
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+VAULT = Path(__file__).resolve().parent.parent
+SYSTEM = VAULT / "_system"
+SCRIPT = SYSTEM / "midgard.py"
+START, END = "<!-- midgard:start -->", "<!-- midgard:end -->"
+MARKER = "midgard"
+CONFIG_PATH = SYSTEM / "config.json"
+DEFAULT_CONFIG = {
+    "owner_name": "",
+    "memory_repo": "",
+    "timezone": "",
+    "summary_model": "sonnet",
+    "global_cap": 200,
+    "project_cap": 150,
+    "recent_threads": 3,
+    "review_day": "sunday",
+    "review_time": "18:40",
+    "git_dir": "~/.midgard/git",
+    "sync_host": "",
+}
+PLACEHOLDERS = ("{{OWNER}}", "{{MEMORY_REPO}}")
+
+
+def load_config() -> dict:
+    cfg = dict(DEFAULT_CONFIG)
+    if CONFIG_PATH.exists():
+        cfg.update(json.loads(CONFIG_PATH.read_text(encoding="utf-8")))
+    return cfg
+
+
+def save_config(cfg: dict) -> None:
+    CONFIG_PATH.write_text(json.dumps(cfg, indent=2) + "\n", encoding="utf-8")
+
+
+def owner() -> str:
+    return load_config().get("owner_name") or "the vault owner"
+
+
+def posix(p) -> str:
+    return str(p).replace("\\", "/")
+
+
+def q(p) -> str:
+    return '"' + posix(p) + '"'
+
+
+def backup(path: Path, dry: bool) -> None:
+    if path.exists() and not dry:
+        shutil.copy2(path, path.with_name(f"{path.name}.bak-midgard-{time.strftime('%Y%m%d-%H%M%S')}"))
+
+
+def write(path: Path, text: str, dry: bool, label: str) -> None:
+    old = path.read_text(encoding="utf-8") if path.exists() else None
+    if old == text:
+        print(f"  unchanged  {label}")
+        return
+    print(f"  {'would write' if dry else 'wrote'}  {label}")
+    if not dry:
+        backup(path, dry)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+
+
+def claude_md_block() -> str:
+    return (f"{START}\n"
+            "## Midgard memory\n"
+            f"Global tenets, always loaded:\n@{posix(VAULT)}/Memory.md\n\n"
+            f"The Midgard vault at {posix(VAULT)} holds per-project memory and daily thread logs. "
+            "A SessionStart hook adds the current project's Memory.md plus recent decisions and open items. "
+            f"Memory.md files change only through {owner()}'s weekly and quarterly reviews: "
+            "durable rules go under Tenet candidates in the thread log instead.\n"
+            f"{END}")
+
+
+def strip_block(text: str) -> str:
+    if START in text and END in text:
+        pre, rest = text.split(START, 1)
+        text = pre.rstrip() + "\n" + rest.split(END, 1)[1].lstrip()
+    return text.strip() + "\n" if text.strip() else ""
+
+
+def update_claude_md(claude_dir: Path, dry: bool, remove: bool) -> None:
+    path = claude_dir / "CLAUDE.md"
+    text = path.read_text(encoding="utf-8") if path.exists() else ""
+    text = strip_block(text)
+    if not remove:
+        text = (text.rstrip() + "\n\n" if text.strip() else "") + claude_md_block() + "\n"
+    write(path, text, dry, posix(path))
+
+
+def is_ours(group) -> bool:
+    return "midgard.py" in json.dumps(group)
+
+
+def update_settings(claude_dir: Path, claude_cli, model: str, dry: bool, remove: bool) -> None:
+    path = claude_dir / "settings.json"
+    try:
+        settings = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+    except json.JSONDecodeError as exc:
+        sys.exit(f"{path} is not valid JSON ({exc}); fix it and rerun.")
+    hooks = settings.setdefault("hooks", {})
+    py = q(sys.executable)
+    end_cmd = f"{py} {q(SCRIPT)} session-end --model {model}"
+    if claude_cli:
+        end_cmd += f" --claude {q(claude_cli)}"
+    ours = {
+        "SessionStart": {"matcher": "startup|resume|clear|compact",
+                         "hooks": [{"type": "command", "timeout": 15,
+                                    "command": f"{py} {q(SCRIPT)} session-start"}]},
+        "SessionEnd": {"hooks": [{"type": "command", "command": end_cmd}]},
+    }
+    for event, group in ours.items():
+        groups = [g for g in hooks.get(event, []) if not is_ours(g)]
+        if not remove:
+            groups.append(group)
+        if groups:
+            hooks[event] = groups
+        else:
+            hooks.pop(event, None)
+    if not hooks:
+        settings.pop("hooks", None)
+    write(path, json.dumps(settings, indent=2) + "\n", dry, posix(path))
+
+
+def update_commands(claude_dir: Path, dry: bool, remove: bool) -> None:
+    dest_dir = claude_dir / "commands"
+    for src in sorted((SYSTEM / "commands").glob("*.md")):
+        dest = dest_dir / src.name
+        existing = dest.read_text(encoding="utf-8") if dest.exists() else None
+        if existing is not None and MARKER not in existing:
+            print(f"  skipped    {posix(dest)} (exists and isn't Midgard's; rename it and rerun)")
+            continue
+        if remove:
+            if existing is not None:
+                print(f"  {'would remove' if dry else 'removed'}  {posix(dest)}")
+                if not dry:
+                    dest.unlink()
+            continue
+        text = (src.read_text(encoding="utf-8")
+                .replace("{{VAULT}}", posix(VAULT))
+                .replace("{{PYTHON}}", posix(sys.executable)))
+        write(dest, text, dry, posix(dest))
+
+
+
+
+# ---------------------------------------------------------------- first-time setup
+
+def ask(label: str, current: str, example: str) -> str:
+    if not sys.stdin or not sys.stdin.isatty():
+        return current
+    try:
+        answer = input(f"{label} [{current or example}]: ").strip()
+    except EOFError:
+        return current
+    return answer or current
+
+
+def run_init(args, dry: bool) -> None:
+    cfg = load_config()
+    cfg["owner_name"] = args.owner or cfg["owner_name"] or ask("Your name, as Claude should refer to you", "", "Alex")
+    cfg["memory_repo"] = args.memory_repo or cfg["memory_repo"] or ask(
+        "GitHub repo for the vault (owner/name), blank if you only use Claude Code locally", "", "alex/midgard")
+    cfg["timezone"] = args.timezone or cfg["timezone"] or ask("Timezone (IANA name)", "", "America/Chicago")
+    if not cfg["owner_name"]:
+        sys.exit("--init needs a name: pass --owner \"Your Name\"")
+    if cfg["timezone"]:
+        try:
+            from zoneinfo import ZoneInfo
+            ZoneInfo(cfg["timezone"])
+        except Exception:
+            sys.exit(f"Unknown timezone {cfg['timezone']!r}; use an IANA name like America/Chicago")
+    # An empty value leaves its placeholder in place, so a later --init can still fill it.
+    values = {k: v for k, v in {"{{OWNER}}": cfg["owner_name"], "{{MEMORY_REPO}}": cfg["memory_repo"]}.items() if v}
+    files = [VAULT / "Memory.md"] + [p for p in SYSTEM.rglob("*") if p.is_file() and p.suffix in (".md", ".sh", ".json")]
+    changed = 0
+    for path in files:
+        text = path.read_text(encoding="utf-8")
+        new = text
+        for token, value in values.items():
+            new = new.replace(token, value)
+        if new != text:
+            changed += 1
+            if not dry:
+                path.write_text(new, encoding="utf-8")
+    print(f"  {'would fill' if dry else 'filled'} your settings into {changed} vault files")
+    if not dry:
+        save_config(cfg)
+        print(f"  wrote {posix(CONFIG_PATH)}")
+
+
+# ---------------------------------------------------------------- git
+
+GITIGNORE = """# Midgard: per-machine Obsidian state stays out of git
+.obsidian/workspace*.json
+.obsidian/cache
+.trash/
+.DS_Store
+*.bak-midgard-*
+"""
+
+
+def git_dir(cfg) -> Path:
+    return Path(os.path.expanduser(cfg.get("git_dir") or "~/.midgard/git"))
+
+
+def git(cfg, *a, check=True):
+    base = (["git", "-C", str(VAULT)] if (VAULT / ".git").exists()
+            else ["git", "--git-dir", str(git_dir(cfg)), "--work-tree", str(VAULT)])
+    r = subprocess.run(base + list(a), capture_output=True, text=True, cwd=str(VAULT))
+    if check and r.returncode != 0:
+        sys.exit(f"git {' '.join(a)} failed:\n{r.stderr.strip()}")
+    return r
+
+
+def setup_git_hub(remote: str, force: bool, dry: bool) -> None:
+    """This computer becomes the only one that syncs the (Obsidian Sync'd) vault with GitHub."""
+    cfg = load_config()
+    me = platform.node()
+    if (VAULT / ".git").exists():
+        sys.exit("This vault is already a git clone; use --git-only instead of --git-sync.")
+    if cfg.get("sync_host") and cfg["sync_host"] != me and not force:
+        sys.exit(f"{cfg['sync_host']} is already the sync computer. Two computers syncing the same "
+                 "shared folder collide; rerun with --force only if you're moving the job here.")
+    if not shutil.which("git"):
+        sys.exit("git isn't installed (macOS: xcode-select --install; Windows: git-scm.com).")
+    gd = git_dir(cfg)
+    if dry:
+        print(f"  would keep git data in {posix(gd)}, sync {posix(VAULT)} with {remote}, "
+              f"and record {me} as the sync computer")
+        return
+    gi = VAULT / ".gitignore"
+    if not gi.exists():
+        gi.write_text(GITIGNORE, encoding="utf-8")
+    if not (gd / "HEAD").exists():
+        gd.parent.mkdir(parents=True, exist_ok=True)
+        subprocess.run(["git", "--git-dir", str(gd), "--work-tree", str(VAULT), "init", "-q", "-b", "main"],
+                       check=True, capture_output=True)
+        print(f"  created git data in {posix(gd)} (outside the vault, so sync services never touch it)")
+    if git(cfg, "remote", "get-url", "origin", check=False).returncode != 0:
+        git(cfg, "remote", "add", "origin", remote)
+    else:
+        git(cfg, "remote", "set-url", "origin", remote)
+    heads = git(cfg, "ls-remote", "--heads", "origin", "main", check=False)
+    if heads.returncode != 0:
+        sys.exit("Can't reach the GitHub repo. Check it exists and that git here can sign in "
+                 "(for example `gh auth setup-git`).\n" + heads.stderr.strip())
+    git(cfg, "add", "-A")
+    git(cfg, "commit", "-q", "-m", "Midgard: initial vault", check=False)
+    if heads.stdout.strip():
+        git(cfg, "pull", "--rebase", "-q", "origin", "main")
+    git(cfg, "push", "-q", "-u", "origin", "main")
+    print(f"  pushed the vault to {remote}")
+    cfg["sync_host"] = me
+    save_config(cfg)
+    print(f"  recorded {me} as the sync computer")
+
+
+def check_git_only() -> None:
+    if not (VAULT / ".git").exists():
+        sys.exit("--git-only expects the vault to be a git clone (git clone <repo> <vault folder>).")
+
+
+# ---------------------------------------------------------------- schedulers
+
+def py_for_jobs() -> str:
+    if os.name == "nt":
+        pyw = Path(sys.executable).with_name("pythonw.exe")
+        if pyw.exists():
+            return str(pyw)
+    return sys.executable
+
+
+DAYS = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"]
+
+
+def schedule(name: str, args: list, every_minutes=None, weekly=None, dry=False, remove=False) -> None:
+    """Create or remove a recurring job. weekly = (day_name, "HH:MM")."""
+    label = f"com.midgard.{name}"
+    cmd = [py_for_jobs(), str(SCRIPT)] + args
+    system = platform.system()
+    log_dir = Path.home() / ".midgard"
+    if dry:
+        when = f"every {every_minutes} min" if every_minutes else f"{weekly[0]}s at {weekly[1]}"
+        print(f"  would {'remove' if remove else 'schedule'} {name} ({when})")
+        return
+    if system == "Darwin":
+        plist = Path.home() / "Library" / "LaunchAgents" / f"{label}.plist"
+        uid = os.getuid()
+        subprocess.run(["launchctl", "bootout", f"gui/{uid}", str(plist)], capture_output=True)
+        if remove:
+            if plist.exists():
+                plist.unlink()
+                print(f"  removed {posix(plist)}")
+            return
+        if every_minutes:
+            timing = f"<key>StartInterval</key><integer>{every_minutes * 60}</integer>\n  <key>RunAtLoad</key><true/>"
+        else:
+            hh, mm = weekly[1].split(":")
+            dow = (DAYS.index(weekly[0]) + 1) % 7          # launchd: 0 = Sunday
+            timing = (f"<key>StartCalendarInterval</key><dict><key>Weekday</key><integer>{dow}</integer>"
+                      f"<key>Hour</key><integer>{int(hh)}</integer><key>Minute</key><integer>{int(mm)}</integer></dict>")
+        args_xml = "".join(f"<string>{a}</string>" for a in cmd)
+        log_dir.mkdir(exist_ok=True)
+        plist.parent.mkdir(parents=True, exist_ok=True)
+        plist.write_text(f"""<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>Label</key><string>{label}</string>
+  <key>ProgramArguments</key><array>{args_xml}</array>
+  {timing}
+  <key>EnvironmentVariables</key><dict>
+    <key>PATH</key><string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:{Path.home()}/.local/bin</string>
+  </dict>
+  <key>StandardOutPath</key><string>{log_dir}/{name}.log</string>
+  <key>StandardErrorPath</key><string>{log_dir}/{name}.log</string>
+</dict></plist>
+""", encoding="utf-8")
+        r = subprocess.run(["launchctl", "bootstrap", f"gui/{uid}", str(plist)], capture_output=True, text=True)
+        print(f"  {'scheduled' if r.returncode == 0 else 'could not load: ' + r.stderr.strip()} {name} (launchd)")
+    elif system == "Windows":
+        task = f"Midgard {name}"
+        subprocess.run(["schtasks", "/Delete", "/TN", task, "/F"], capture_output=True)
+        if remove:
+            print(f"  removed scheduled task {task}")
+            return
+        tr = " ".join(f'"{a}"' for a in cmd)
+        when = (["/SC", "MINUTE", "/MO", str(every_minutes)] if every_minutes else
+                ["/SC", "WEEKLY", "/D", weekly[0][:3].upper(), "/ST", weekly[1]])
+        r = subprocess.run(["schtasks", "/Create", "/TN", task, "/TR", tr, "/F"] + when,
+                           capture_output=True, text=True)
+        print(f"  {'scheduled' if r.returncode == 0 else 'could not schedule: ' + r.stderr.strip()} {name} (Task Scheduler)")
+    else:
+        tag = f"# midgard:{name}"
+        current = subprocess.run(["crontab", "-l"], capture_output=True, text=True)
+        lines = [l for l in (current.stdout.splitlines() if current.returncode == 0 else []) if tag not in l]
+        if not remove:
+            if every_minutes:
+                spec = f"*/{every_minutes} * * * *"
+            else:
+                hh, mm = weekly[1].split(":")
+                spec = f"{int(mm)} {int(hh)} * * {(DAYS.index(weekly[0]) + 1) % 7}"
+            log_dir.mkdir(exist_ok=True)
+            line = " ".join(f"'{a}'" for a in cmd)
+            lines.append(f"{spec} {line} >> '{log_dir}/{name}.log' 2>&1 {tag}")
+        r = subprocess.run(["crontab", "-"], input="\n".join(lines) + "\n", capture_output=True, text=True)
+        verb = "removed" if remove else "scheduled"
+        print(f"  {verb if r.returncode == 0 else 'crontab failed: ' + r.stderr.strip()} {name} (cron)")
+
+
+# ---------------------------------------------------------------- main
+
+def main() -> None:
+    for stream in (sys.stdout, sys.stderr):      # Windows consoles: never crash on a path
+        try:
+            stream.reconfigure(encoding="utf-8", errors="replace")
+        except Exception:
+            pass
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--init", action="store_true", help="first-time setup of config.json")
+    ap.add_argument("--owner", help="with --init: your name")
+    ap.add_argument("--memory-repo", help="with --init: GitHub repo for the vault, owner/name")
+    ap.add_argument("--timezone", help="with --init: IANA timezone, e.g. America/Chicago")
+    ap.add_argument("--git-sync", metavar="REMOTE_URL", help="make this the computer that syncs the vault with GitHub")
+    ap.add_argument("--git-only", action="store_true", help="the vault is a git clone; sync it on a schedule")
+    ap.add_argument("--force", action="store_true", help="with --git-sync: take over as the sync computer")
+    ap.add_argument("--reviews", action="store_true", help="schedule the weekly review with claude -p")
+    ap.add_argument("--dry-run", action="store_true")
+    ap.add_argument("--uninstall", action="store_true")
+    ap.add_argument("--claude", help="path to the claude CLI (default: found on PATH)")
+    ap.add_argument("--model", help="model for session summaries (default: config summary_model)")
+    ap.add_argument("--claude-dir", default=str(Path.home() / ".claude"), help=argparse.SUPPRESS)
+    ap.add_argument("--no-schedule", action="store_true", help=argparse.SUPPRESS)
+    args = ap.parse_args()
+
+    if sys.version_info < (3, 10):
+        sys.exit("Python 3.10 or newer is needed.")
+    print(f"Midgard vault: {posix(VAULT)}")
+    print(f"Python:        {posix(sys.executable)}")
+
+    if args.init:
+        run_init(args, args.dry_run)
+        if not any([args.git_sync, args.git_only, args.reviews]):
+            print("Next: run install.py again without --init to wire up Claude Code on this computer.")
+            return
+
+    cfg = load_config()
+    if not cfg.get("owner_name") and not args.uninstall:
+        sys.exit("Run `install.py --init` first.")
+    claude_dir = Path(args.claude_dir).expanduser()
+    claude_cli = args.claude or shutil.which("claude")
+    model = args.model or cfg.get("summary_model") or "sonnet"
+    print(f"Claude CLI:    {posix(claude_cli) if claude_cli else 'NOT FOUND'}")
+    if not args.uninstall and not claude_cli:
+        print("  warning: claude isn't on PATH; session summaries will fall back to a basic entry.\n"
+              "           Rerun with --claude /path/to/claude to fix.")
+
+    update_claude_md(claude_dir, args.dry_run, args.uninstall)
+    update_settings(claude_dir, claude_cli, model, args.dry_run, args.uninstall)
+    update_commands(claude_dir, args.dry_run, args.uninstall)
+
+    sched = not args.no_schedule
+    if args.uninstall:
+        if sched:
+            for name in ("git-sync", "review"):
+                schedule(name, [], every_minutes=5, dry=args.dry_run, remove=True)
+        print("Done. Midgard is unhooked from Claude Code on this computer; the vault is untouched.")
+        return
+    if args.git_sync:
+        setup_git_hub(args.git_sync, args.force, args.dry_run)
+    if args.git_only:
+        check_git_only()
+    if (args.git_sync or args.git_only) and sched:
+        schedule("git-sync", ["git-sync"], every_minutes=5, dry=args.dry_run)
+    if args.reviews and sched:
+        if not claude_cli:
+            sys.exit("--reviews needs the claude CLI; pass --claude /path/to/claude")
+        weekly = (cfg.get("review_day", "sunday").lower(), cfg.get("review_time", "18:40"))
+        schedule("review", ["review", "--claude", claude_cli], weekly=weekly, dry=args.dry_run)
+    if not args.dry_run:
+        print("Done. Start a new Claude Code session in a registered repo and ask:\n"
+              "  \"What Midgard project is this?\"")
+
+
+if __name__ == "__main__":
+    main()
