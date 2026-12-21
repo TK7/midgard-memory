@@ -200,7 +200,7 @@ def test_onboard_is_idempotent_and_merges_settings(env):
     (repo / ".claude" / "settings.json").write_text(json.dumps({"hooks": {"SessionStart": [{"hooks": [{"type": "command", "command": "npm ci"}]}]}}))
     (repo / "CLAUDE.md").write_text("# App\nUse pnpm.\n")
     out = env.midgard("onboard", "App", "--repo", str(repo)).stdout
-    assert "github.com/alex/app → app" in out and "created Projects/app/Memory.md" in out
+    assert "github.com/alex/app -> app" in out and "created Projects/app/Memory.md" in out
     assert "already up to date" in env.midgard("onboard", "app", "--repo", str(repo)).stdout
     groups = json.loads((repo / ".claude" / "settings.json").read_text())["hooks"]["SessionStart"]
     assert len(groups) == 2 and "npm ci" in json.dumps(groups[0])

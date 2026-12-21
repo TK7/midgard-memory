@@ -3,7 +3,7 @@
 
 Lives in <vault>/_system/ and travels with the vault. Settings come from
 _system/config.json (written by `install.py --init`).
-Standard library only, Python 3.9+. Hook handlers never fail loudly: any
+Standard library only, Python 3.10+. Hook handlers never fail loudly: any
 error is written to ~/.midgard/midgard.log and the hook exits 0.
 
 Subcommands
@@ -628,7 +628,7 @@ def cmd_register(args) -> None:
         pm.write_text(tpl.replace("{{project}}", project).replace("{{remote}}", remote)
                       .replace("{{date}}", f"{now():%Y-%m-%d}"), encoding="utf-8")
         created = True
-    print(f"{remote} → {project}" + (f"; created {pm.relative_to(VAULT).as_posix()}" if created else ""))
+    print(f"{remote} -> {project}" + (f"; created {pm.relative_to(VAULT).as_posix()}" if created else ""))
 
 
 def cmd_archive(args) -> None:
@@ -863,7 +863,17 @@ def cmd_context(args) -> None:
     print(build_context(args.cwd or os.getcwd(), "debug", now()))
 
 
+def _utf8_stdio() -> None:
+    # Windows consoles default to a legacy code page; never crash on a path or title.
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.reconfigure(encoding="utf-8", errors="replace")
+        except Exception:
+            pass
+
+
 def main() -> None:
+    _utf8_stdio()
     ap = argparse.ArgumentParser(prog="midgard")
     sub = ap.add_subparsers(dest="cmd", required=True)
     sub.add_parser("session-start")

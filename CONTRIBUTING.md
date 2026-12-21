@@ -4,7 +4,7 @@ Thanks for helping. Midgard is small on purpose: standard-library Python, plain 
 
 ## Ground rules
 
-- **No dependencies.** `midgard.py` and `install.py` use the standard library only and run on Python 3.9+.
+- **No dependencies.** `midgard.py` and `install.py` use the standard library only and run on Python 3.10+.
 - **Hooks never break Claude Code.** Hook handlers catch everything, log to `~/.midgard/midgard.log`, and exit 0.
 - **Claude never edits Memory files on its own.** Changes go through reviews and `/promote`.
 - **Nothing personal in the repo.** `tests/test_sanitized.py` fails the build on home paths, names and similar values. The template vault stays empty of memory.

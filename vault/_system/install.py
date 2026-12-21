@@ -177,9 +177,12 @@ def update_commands(claude_dir: Path, dry: bool, remove: bool) -> None:
 # ---------------------------------------------------------------- first-time setup
 
 def ask(label: str, current: str, example: str) -> str:
-    if not sys.stdin.isatty():
+    if not sys.stdin or not sys.stdin.isatty():
         return current
-    answer = input(f"{label} [{current or example}]: ").strip()
+    try:
+        answer = input(f"{label} [{current or example}]: ").strip()
+    except EOFError:
+        return current
     return answer or current
 
 
@@ -378,6 +381,11 @@ def schedule(name: str, args: list, every_minutes=None, weekly=None, dry=False, 
 # ---------------------------------------------------------------- main
 
 def main() -> None:
+    for stream in (sys.stdout, sys.stderr):      # Windows consoles: never crash on a path
+        try:
+            stream.reconfigure(encoding="utf-8", errors="replace")
+        except Exception:
+            pass
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--init", action="store_true", help="first-time setup of config.json")
     ap.add_argument("--owner", help="with --init: your name")
@@ -395,8 +403,8 @@ def main() -> None:
     ap.add_argument("--no-schedule", action="store_true", help=argparse.SUPPRESS)
     args = ap.parse_args()
 
-    if sys.version_info < (3, 9):
-        sys.exit("Python 3.9 or newer is needed.")
+    if sys.version_info < (3, 10):
+        sys.exit("Python 3.10 or newer is needed.")
     print(f"Midgard vault: {posix(VAULT)}")
     print(f"Python:        {posix(sys.executable)}")
 

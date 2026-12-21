@@ -23,7 +23,7 @@ Every Claude Code session starts from zero. Midgard gives each session the conte
 - **One file per session.** Two computers, or ten cloud sessions, never write the same file, so nothing conflicts. Each day's note embeds that day's sessions.
 - **Curated, not bloated.** Claude never edits your Memory files on its own. It proposes tenet candidates, a weekly review turns them into checkboxes, and you approve what sticks. A quarterly review looks for contradictions, unused tenets and duplicates. Files have line caps.
 - **Works with Claude Code on the web.** A small kit in each repo lets cloud sessions clone the vault from a private GitHub repo, load it, and push their entries back. One computer syncs the vault with GitHub every 5 minutes.
-- **Plain files, standard library.** Python 3.9+, no dependencies. The test suite runs on macOS, Windows and Linux.
+- **Plain files, standard library.** Python 3.10+, no dependencies. The test suite runs on macOS, Windows and Linux.
 
 ## Quick start
 

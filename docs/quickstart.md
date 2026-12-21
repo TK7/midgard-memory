@@ -1,6 +1,6 @@
 # Quickstart
 
-About 10 minutes. You need [Claude Code](https://docs.claude.com/en/docs/claude-code/overview), [Obsidian](https://obsidian.md), Python 3.9 or newer, and git.
+About 10 minutes. You need [Claude Code](https://docs.claude.com/en/docs/claude-code/overview), [Obsidian](https://obsidian.md), Python 3.10 or newer, and git.
 
 > On Windows, use `python` wherever this guide says `python3`, and run `pip install tzdata` once so timezones work.
 

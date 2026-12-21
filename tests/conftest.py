@@ -36,8 +36,8 @@ class Env:
 
     def midgard(self, *args, stdin=None, env=None, cwd=None, check=True):
         e = dict(self.env, **(env or {}))
-        r = subprocess.run([sys.executable, str(self.script), *args], input=stdin, env=e,
-                           capture_output=True, text=True, cwd=cwd or str(self.tmp))
+        r = subprocess.run([sys.executable, str(self.script), *args], input=stdin or "", env=e,
+                           capture_output=True, text=True, encoding="utf-8", cwd=cwd or str(self.tmp))
         if check and r.returncode != 0:
             raise AssertionError(f"midgard {args} failed:\n{r.stdout}\n{r.stderr}")
         return r
@@ -45,7 +45,8 @@ class Env:
     def install(self, *args, check=True):
         r = subprocess.run([sys.executable, str(self.vault / "_system" / "install.py"), *args,
                             "--claude-dir", str(self.home / ".claude"), "--no-schedule"],
-                           env=self.env, capture_output=True, text=True, cwd=str(self.tmp))
+                           env=self.env, capture_output=True, text=True, encoding="utf-8",
+                           stdin=subprocess.DEVNULL, cwd=str(self.tmp))
         if check and r.returncode != 0:
             raise AssertionError(f"install {args} failed:\n{r.stdout}\n{r.stderr}")
         return r
@@ -66,7 +67,7 @@ class Env:
 
     def register(self, remote_key: str, project: str) -> None:
         reg = self.vault / "Projects" / "_registry.md"
-        reg.write_text(reg.read_text() + f"| {remote_key} | {project} |\n")
+        reg.write_text(reg.read_text(encoding="utf-8") + f"| {remote_key} | {project} |\n", encoding="utf-8")
 
     def config(self) -> dict:
         return json.loads((self.vault / "_system" / "config.json").read_text())
