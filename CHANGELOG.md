@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Native Mistral Vibe integration: `install.py --mistral` wires Vibe hooks (`hooks.toml`), `AGENTS.md`, and three skills under `$VIBE_HOME` (`~/.vibe`); `midgard.py` gains `--agent mistral` for session hooks, Vibe session parsing, `vibe -p` summaries and reviews, and an `agent:` field on non-Claude threads.
+
 ## 0.2.0 — Kimi Code integration
 
 - Native local Kimi Code CLI/Desktop installer with marked TOML hooks, `AGENTS.md` instructions, and three `/skill:midgard-*` skills. Installation and uninstall are independent of Claude and honor `KIMI_CODE_HOME`.

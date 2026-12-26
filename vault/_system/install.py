@@ -7,14 +7,15 @@
     python3 install.py --target all     wire Claude Code, Gemini CLI, and Antigravity
     python3 install.py --target gemini,antigravity   wire specific agents only
     python3 install.py --kimi           wire local Kimi Code CLI/Desktop instead
+    python3 install.py --mistral        wire Mistral's Vibe CLI instead
     python3 install.py --git-sync URL   make this the one computer that syncs the vault with
                                         GitHub every 5 minutes (vault in a synced folder)
     python3 install.py --git-only       the vault is itself a git clone: sync it every 5 minutes
     python3 install.py --daily-index    make this computer responsible for the daily index
-    python3 install.py --reviews        run the weekly review on a schedule with the configured backend, or Kimi with --kimi
+    python3 install.py --reviews        run the weekly review on a schedule with the configured backend, or the --kimi/--mistral agent
     python3 install.py --dry-run        show what would change
     python3 install.py --uninstall      remove Claude's wiring and the scheduled jobs (--target all:
-                                        every --target agent; --kimi: only Kimi's)
+                                        every --target agent; --kimi or --mistral: only that one)
 
 On Windows use `python` instead of `python3`.
 
@@ -23,6 +24,7 @@ Targets:
   gemini       ~/.gemini/GEMINI.md, settings.json hooks, commands/*.toml
   antigravity  ~/.gemini/config/plugins/midgard/ (plugin.json, hooks.json, rules/AGENTS.md, skills/)
 Kimi mode touches config.toml, AGENTS.md, and skills/ under $KIMI_CODE_HOME (default ~/.kimi-code).
+Mistral mode touches hooks.toml, AGENTS.md, and skills/ under $VIBE_HOME (default ~/.vibe).
 Existing files are backed up before Midgard changes them.
 """
 from __future__ import annotations
@@ -31,6 +33,7 @@ import argparse
 import json
 import os
 import platform
+import re
 import shlex
 import shutil
 import subprocess
@@ -154,6 +157,30 @@ def update_agents_md(kimi_dir: Path, dry: bool, remove: bool) -> None:
     write(path, text, dry, posix(path))
 
 
+def vibe_agents_md_block() -> str:
+    # Vibe doesn't expand @imports, so the session_start hook supplies the global Memory.md.
+    return (f"{START}\n"
+            "## Midgard memory\n"
+            f"The Midgard vault at {posix(VAULT)} holds global tenets, per-project memory and daily thread logs. "
+            "A hook adds the relevant memory to the first message of each session, and another logs the session "
+            f"when it ends. Memory.md files are review-controlled by {owner()}; durable rules go under Tenet "
+            "candidates in the thread log instead.\n\n"
+            "Available Midgard skills:\n"
+            "- `/midgard-log [optional title]` — checkpoint the current session.\n"
+            "- `/midgard-promote [review file]` — apply approved review items.\n"
+            "- `/midgard-register-project <project-name>` — register the current repository.\n"
+            f"{END}")
+
+
+def update_vibe_agents_md(vibe_dir: Path, dry: bool, remove: bool) -> None:
+    path = vibe_dir / "AGENTS.md"
+    text = path.read_text(encoding="utf-8") if path.exists() else ""
+    text = strip_block(text)
+    if not remove:
+        text = (text.rstrip() + "\n\n" if text.strip() else "") + vibe_agents_md_block() + "\n"
+    write(path, text, dry, posix(path))
+
+
 TOML_START, TOML_END = "# midgard:start", "# midgard:end"
 
 
@@ -195,12 +222,53 @@ def update_kimi_config(kimi_dir: Path, kimi_cli, model: str, dry: bool, remove: 
     write(path, text, dry, posix(path))
 
 
+def hook_program(path) -> str:
+    """Vibe runs hooks in PowerShell on Windows without Git Bash, where a quoted program name is just a string."""
+    text = posix(path)
+    return text if re.fullmatch(r"[\w./:~+-]+", text) else q(path)
+
+
+def update_vibe_hooks(vibe_dir: Path, vibe_cli, model: str, dry: bool, remove: bool) -> None:
+    config = vibe_dir / "config.toml"         # where an earlier version of this installer put its hooks
+    if config.exists() and TOML_START in (text := config.read_text(encoding="utf-8")):
+        write(config, strip_toml_block(text), dry, posix(config))
+    path = vibe_dir / "hooks.toml"
+    if remove and not path.exists():
+        return
+    text = strip_toml_block(path.read_text(encoding="utf-8")) if path.exists() else ""
+    if not remove:
+        if re.search(r"(?m)^\s*hooks\s*=", text):
+            sys.exit(f"{path} defines hooks as one inline list, which can't be extended; "
+                     "rewrite it as [[hooks]] tables and rerun.")
+        start = f"{hook_program(sys.executable)} {q(SCRIPT)} session-start --agent mistral"
+        end = f"{hook_program(sys.executable)} {q(SCRIPT)} session-end --agent mistral"
+        if vibe_cli:
+            end += f" --vibe {q(vibe_cli)}"
+        if model:
+            end += f" --model {q(model)}"
+        block = [TOML_START]
+        for name, event, command in (("midgard-memory", "session_start", start), ("midgard-log", "session_end", end)):
+            block += ["[[hooks]]", f'name = "{name}"', f'type = "{event}"',
+                      f"command = {toml_string(command)}", "timeout = 15", ""]
+        block[-1] = TOML_END
+        text = (text.rstrip() + "\n\n" if text.strip() else "") + "\n".join(block) + "\n"
+    write(path, text, dry, posix(path))
+
+
 def update_kimi_skills(kimi_dir: Path, dry: bool, remove: bool) -> None:
-    for src_dir in sorted((SYSTEM / "kimi-skills").iterdir()):
+    update_skills(SYSTEM / "kimi-skills", kimi_dir, dry, remove)
+
+
+def update_vibe_skills(vibe_dir: Path, dry: bool, remove: bool) -> None:
+    update_skills(SYSTEM / "vibe-skills", vibe_dir, dry, remove)
+
+
+def update_skills(source: Path, agent_dir: Path, dry: bool, remove: bool) -> None:
+    for src_dir in sorted(source.iterdir()):
         if not src_dir.is_dir():
             continue
         src = src_dir / "SKILL.md"
-        dest = kimi_dir / "skills" / src_dir.name / "SKILL.md"
+        dest = agent_dir / "skills" / src_dir.name / "SKILL.md"
         existing = dest.read_text(encoding="utf-8") if dest.exists() else None
         if existing is not None and MARKER not in existing:
             print(f"  skipped    {posix(dest)} (exists and isn't Midgard's; rename it and rerun)")
@@ -769,6 +837,12 @@ def main() -> None:
                                                    (Path.home() / ".kimi-code")).expanduser()),
                     help=argparse.SUPPRESS)
     ap.add_argument("--kimi-model", default="", help="model for Kimi summaries and reviews (default: CLI choice)")
+    ap.add_argument("--mistral", action="store_true", help="wire Mistral's Vibe CLI instead of Claude Code")
+    ap.add_argument("--vibe-cli", help="path to the vibe CLI (default: found on PATH)")
+    ap.add_argument("--vibe-dir", default=str(Path(os.environ.get("VIBE_HOME") or
+                                                  (Path.home() / ".vibe")).expanduser()),
+                    help=argparse.SUPPRESS)
+    ap.add_argument("--vibe-model", default="", help="model for Vibe summaries and reviews (default: CLI choice)")
     ap.add_argument("--claude", help="path to the claude CLI (default: found on PATH)")
     ap.add_argument("--model", help="model for session summaries")
     ap.add_argument("--client", choices=("claude", "codex"), default="claude")
@@ -790,8 +864,10 @@ def main() -> None:
     print(f"Midgard vault: {posix(vault)}")
     print(f"Python:        {posix(sys.executable)}")
 
+    if args.kimi and args.mistral:
+        ap.error("--kimi and --mistral are separate installs; run one at a time")
     if args.daily_index:
-        if any((args.init, args.git_sync, args.vault, args.reviews, args.uninstall, args.kimi, args.target != "claude",
+        if any((args.init, args.git_sync, args.vault, args.reviews, args.uninstall, args.kimi, args.mistral, args.target != "claude",
                 args.client == "codex")):
             ap.error("Run --daily-index separately from initialization and client setup. It can accompany --git-only.")
         if not (VAULT / "Memory.md").is_file():
@@ -814,7 +890,7 @@ def main() -> None:
         return
 
     if args.client == "codex":
-        if any((args.init, args.git_sync, args.git_only, args.reviews, args.claude, args.kimi, args.target != "claude")):
+        if any((args.init, args.git_sync, args.git_only, args.reviews, args.claude, args.kimi, args.mistral, args.target != "claude")):
             ap.error("--client codex configures local hooks; run initialization and scheduled jobs separately")
         if not args.uninstall and not (vault / "Memory.md").is_file():
             sys.exit(f"Could not find Memory.md in {vault}; specify the Midgard vault root with --vault.")
@@ -830,8 +906,9 @@ def main() -> None:
     if args.init:
         run_init(args, args.dry_run)
         if not any([args.git_sync, args.git_only, args.reviews]):
-            if args.kimi:
-                print("Next: run install.py --kimi again to wire up Kimi Code on this computer.")
+            if args.kimi or args.mistral:
+                flag, agent = ("--kimi", "Kimi Code") if args.kimi else ("--mistral", "Vibe")
+                print(f"Next: run install.py {flag} again to wire up {agent} on this computer.")
             else:
                 print("Next: run install.py again without --init (or with --target all) to wire up your agents.")
             return
@@ -840,7 +917,7 @@ def main() -> None:
     if not cfg.get("owner_name") and not args.uninstall:
         sys.exit("Run `install.py --init` first.")
 
-    targets = ["kimi"] if args.kimi else parse_targets(args.target)
+    targets = ["kimi"] if args.kimi else ["mistral"] if args.mistral else parse_targets(args.target)
     backend = args.backend or cfg.get("summary_backend") or "auto"
     model = args.model or cfg.get("summary_model") or "sonnet"
     claude_dir = Path(args.claude_dir).expanduser()
@@ -861,6 +938,17 @@ def main() -> None:
         update_kimi_config(kimi_dir, kimi_cli, kimi_model, args.dry_run, args.uninstall)
         update_agents_md(kimi_dir, args.dry_run, args.uninstall)
         update_kimi_skills(kimi_dir, args.dry_run, args.uninstall)
+    if args.mistral:
+        vibe_dir = Path(args.vibe_dir).expanduser()
+        vibe_cli = args.vibe_cli or shutil.which("vibe")
+        vibe_model = args.vibe_model
+        print(f"Vibe CLI:      {posix(vibe_cli) if vibe_cli else 'NOT FOUND'}")
+        if not args.uninstall and not vibe_cli:
+            print("  warning: vibe isn't on PATH; session summaries will fall back to a basic entry.\n"
+                  "           Rerun with --vibe-cli /path/to/vibe to fix.")
+        update_vibe_hooks(vibe_dir, vibe_cli, vibe_model, args.dry_run, args.uninstall)
+        update_vibe_agents_md(vibe_dir, args.dry_run, args.uninstall)
+        update_vibe_skills(vibe_dir, args.dry_run, args.uninstall)
     if "claude" in targets:
         print(f"Claude CLI:    {posix(claude_cli) if claude_cli else 'NOT FOUND'}")
         if not args.uninstall and not claude_cli:
@@ -887,7 +975,7 @@ def main() -> None:
     if args.uninstall:
         if sched:
             # git-sync and the shared review serve the whole vault, so removing another agent leaves them running.
-            jobs = ("review-kimi",) if args.kimi else ("git-sync", "review", "daily-index") if "claude" in targets else ()
+            jobs = ("review-kimi",) if args.kimi else ("review-mistral",) if args.mistral else ("git-sync", "review", "daily-index") if "claude" in targets else ()
             for name in jobs:
                 schedule(name, [], every_minutes=5, dry=args.dry_run, remove=True)
         print(f"Done. Midgard is unhooked from {', '.join(targets)} on this computer; the vault is untouched.")
@@ -907,6 +995,13 @@ def main() -> None:
             if kimi_model:
                 review_args += ["--model", kimi_model]
             schedule("review-kimi", review_args, weekly=weekly, dry=args.dry_run)
+        elif args.mistral:
+            if not vibe_cli:
+                sys.exit("--reviews needs the vibe CLI; pass --vibe-cli /path/to/vibe")
+            review_args = ["review", "--agent", "mistral", "--vibe", vibe_cli]
+            if vibe_model:
+                review_args += ["--model", vibe_model]
+            schedule("review-mistral", review_args, weekly=weekly, dry=args.dry_run)
         else:
             rev_backend, rev_cli = resolve_review_backend(backend, args.cli, args.claude)
             if not rev_cli:

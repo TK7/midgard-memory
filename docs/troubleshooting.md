@@ -1,6 +1,6 @@
 # Troubleshooting
 
-Start with the log on the computer in question: `~/.midgard/midgard.log`. Scheduled jobs also log to `~/.midgard/git-sync.log` and `~/.midgard/review.log` (`review-kimi.log` for Kimi).
+Start with the log on the computer in question: `~/.midgard/midgard.log`. Scheduled jobs also log to `~/.midgard/git-sync.log` and `~/.midgard/review.log` (`review-kimi.log` for Kimi, `review-mistral.log` for Vibe).
 
 ## Claude or Kimi doesn't know the project
 
@@ -23,6 +23,8 @@ Start with the log on the computer in question: `~/.midgard/midgard.log`. Schedu
 - If the log says `kimi CLI not found` or a Kimi invocation failed, rerun `install.py --kimi --kimi-cli /path/to/kimi`.
 - For Kimi, confirm Stop is configured and the session's main-agent transcript exists at `$KIMI_CODE_HOME/sessions/*/<session-id>/agents/main/wire.jsonl`. Midgard also checks paths cached under `~/.midgard/kimi-sessions/`.
 - An entry marked `logged_by: "auto-fallback"` means the selected agent CLI call failed. The log has the reason; transcript discovery and the fallback writer still ran.
+- For Vibe, `vibe CLI not found` means rerun `install.py --mistral --vibe-cli /path/to/vibe`.
+- Vibe only: check `~/.vibe/hooks.toml` mentions `midgard.py` and that `$VIBE_HOME/logs/session/unified/` has a folder for the session. Midgard reads the format of Vibe 3.2. Rerun `install.py --mistral` if the hooks are missing.
 
 ## Cloud session: "Midgard memory is not loaded"
 

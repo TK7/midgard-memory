@@ -1,3 +1,5 @@
+import gzip
+import hashlib
 import json
 import os
 import shutil
@@ -63,6 +65,15 @@ class Env:
             raise AssertionError(f"install --kimi {args} failed:\n{r.stdout}\n{r.stderr}")
         return r
 
+    def mistral(self, *args, check=True):
+        r = subprocess.run([sys.executable, str(self.vault / "_system" / "install.py"), "--mistral", *args,
+                            "--vibe-dir", str(self.home / ".vibe"), "--no-schedule"],
+                           env=self.env, capture_output=True, text=True, encoding="utf-8",
+                           stdin=subprocess.DEVNULL, cwd=str(self.tmp))
+        if check and r.returncode != 0:
+            raise AssertionError(f"install --mistral {args} failed:\n{r.stdout}\n{r.stderr}")
+        return r
+
     def init(self, repo="alex/midgard"):
         return self.install("--init", "--owner", "Alex", "--memory-repo", repo, "--timezone", "UTC")
 
@@ -97,6 +108,32 @@ class Env:
         p.write_text("\n".join(json.dumps(e) for e in entries), encoding="utf-8")
         return p
 
+    def vibe_session(self, session_id, entries, journal=(), compress=False) -> Path:
+        """A session directory as Vibe 3.2 stores it: CURRENT names a generation, whose manifest lists
+        the history chunks and the journal segment with everything recorded since."""
+        d = self.home / ".vibe" / "logs" / "session" / "unified" / session_id
+        gen = d / "generations" / "0000000000000016"
+        gen.mkdir(parents=True)
+        (d / "chunks").mkdir()
+        (d / "journal").mkdir()
+        chunks = []
+        for i in range(0, len(entries), 2):          # more than one chunk, to check their order
+            body = json.dumps(entries[i:i + 2]).encode()
+            chunks.append(hashlib.sha256(body).hexdigest())
+            name = d / "chunks" / f"{chunks[-1]}.json"
+            if compress:
+                name.with_suffix(".json.gz").write_bytes(gzip.compress(body))
+            else:
+                name.write_bytes(body)
+        (gen / "projection-state.json").write_text(json.dumps({"snapshot": {"history": {"entries": []}}}))
+        (gen / "manifest.json").write_text(json.dumps({
+            "projection_state": {"path": "projection-state.json", "chunks": chunks},
+            "recovery_journal_segment": {"first_sequence": 17, "path": "journal/0000000000000017.jsonl"}}))
+        (d / "journal" / "0000000000000017.jsonl").write_text("".join(
+            json.dumps({"type": "projection_delta", "payload": {"delta": [op]}}) + "\n" for op in journal))
+        (d / "CURRENT").write_text(json.dumps({"generation": gen.name, "store_format_minor": 10}))
+        return d
+
     def wait_for(self, pattern: str, timeout=20):
         deadline = time.time() + timeout
         while time.time() < deadline:
@@ -130,3 +167,14 @@ def edit(path, ts):
 def kimi_prompt(text, ts):
     return {"type": "turn.prompt", "time": ts,
             "input": [{"type": "text", "text": text}], "origin": {"kind": "user"}}
+
+
+def vibe_message(role, text, ms):
+    return {"type": "message", "role": role, "id": f"{role}-{ms}", "createdAt": ms, "updatedAt": ms,
+            "content": [{"type": "text", "text": text}]}
+
+
+def vibe_tool(name, args, ms, ok=True):
+    return {"type": "effect", "id": f"effect-{ms}", "createdAt": ms, "updatedAt": ms,
+            "detail": {"kind": "tool", "toolName": name, "input": args},
+            "state": {"status": "completed", "output": {"type": "success" if ok else "failure"}}}

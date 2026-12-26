@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Midgard: long-term memory for coding agents (Claude Code, Codex, Gemini CLI, Antigravity, Kimi Code, ...),
+"""Midgard: long-term memory for coding agents (Claude Code, Codex, Gemini CLI, Antigravity, Kimi Code, Mistral's Vibe, ...),
 kept in an Obsidian vault.
 
 Lives in <vault>/_system/ and travels with the vault. Settings come from
@@ -27,10 +27,12 @@ Subcommands
 from __future__ import annotations
 
 import argparse
-from contextlib import contextmanager
+from contextlib import contextmanager, redirect_stdout
 import datetime as dt
 import errno
+import gzip
 import hashlib
+import io
 import json
 import os
 import platform
@@ -415,7 +417,7 @@ def build_context(cwd, sid: str, start: dt.datetime, agent: str = "claude") -> s
     parts.append(log_note)
     parts.append(f"Memory.md files change only through {OWNER}'s reviews; "
                  "durable rules go under Tenet candidates in the thread log.")
-    if (IS_CLOUD or agent in ("codex", "kimi")) and GLOBAL_MEMORY.exists():
+    if (IS_CLOUD or agent in ("codex", "kimi", "mistral")) and GLOBAL_MEMORY.exists():
         parts.append(f"\n## Global memory (Memory.md)\n{strip_frontmatter(GLOBAL_MEMORY)}")
     pm = PROJECTS / project / "Memory.md"
     if pm.exists():
@@ -445,6 +447,8 @@ def cmd_session_start(args) -> None:
     ctx = build_context(payload_cwd(payload), payload_session_id(payload), now(), agent=agent)
     if agent == "antigravity":
         print(json.dumps({"injectSteps": [{"systemMessage": {"systemMessage": ctx}}]}))
+    elif agent == "mistral":
+        print(json.dumps({"hook_specific_output": {"additional_context": ctx}}))
     else:
         print(json.dumps({"hookSpecificOutput": {"hookEventName": "SessionStart",
                                                  "additionalContext": ctx}}))
@@ -528,7 +532,7 @@ def cmd_session_end(args) -> None:
     with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=queue, suffix=".json", delete=False) as f:
         json.dump(payload, f)
     cmd = [sys.executable, str(Path(__file__).resolve()), "--vault", str(VAULT), "summarize", f.name, "--agent", agent]
-    for option in ("model", "backend", "cli", "claude", "codex", "kimi"):
+    for option in ("model", "backend", "cli", "claude", "codex", "kimi", "vibe"):
         if value := getattr(args, option):
             cmd += [f"--{option}", value]
     spawn_detached(cmd)
@@ -571,7 +575,7 @@ def finish_transcript(out: dict, raw: list) -> dict:
             out["user_turns"] += 1
             out["first_user"] = out["first_user"] or payload
             out["turns"].append(("USER", payload[:4000]))
-        elif kind in ("claude", "codex", "kimi"):
+        elif kind in ("claude", "codex", "kimi", "vibe"):
             out["turns"].append((kind.upper(), payload[:2000]))
         elif kind == "file":
             if payload not in out["files"]:
@@ -601,6 +605,8 @@ def _record_tool(ts, name: str, inp: dict, raw: list) -> None:
 
 
 def parse_transcript(path: Path, agent: str = "claude") -> dict:
+    if path.is_dir():
+        return parse_vibe_session(path)
     if path.name == "wire.jsonl":
         return parse_kimi_transcript(path)
     out = empty_transcript()
@@ -609,6 +615,81 @@ def parse_transcript(path: Path, agent: str = "claude") -> dict:
         _parse_codex_lines(path, out, raw)
     else:
         _parse_lines(path, out, raw)
+    return finish_transcript(out, raw)
+
+
+def read_vibe_chunk(folder: Path, digest: str) -> list:
+    packed = folder / f"{digest}.json.gz"
+    if packed.exists():
+        return json.loads(gzip.decompress(packed.read_bytes()))
+    return json.loads((folder / f"{digest}.json").read_bytes())
+
+
+def read_vibe_history(session: Path) -> list:
+    """The conversation in a Vibe session directory ($VIBE_HOME/logs/session/unified/<id>).
+
+    CURRENT names the latest saved generation. Its manifest lists the history chunks, and the
+    journal segment holding every change since then."""
+    current = json.loads((session / "CURRENT").read_text(encoding="utf-8"))
+    if "generation" not in current:
+        raise ValueError(f"unknown Vibe session layout in {session}")
+    generation = session / "generations" / current["generation"]
+    manifest = json.loads((generation / "manifest.json").read_text(encoding="utf-8"))
+    saved = manifest["projection_state"]
+    state = json.loads((generation / saved["path"]).read_text(encoding="utf-8"))
+    entries = list(state["snapshot"]["history"]["entries"])
+    for digest in saved.get("chunks") or []:
+        entries += read_vibe_chunk(session / "chunks", digest)
+    journal = session / manifest["recovery_journal_segment"]["path"]
+    for line in journal.read_text(encoding="utf-8", errors="replace").split("\n") if journal.exists() else []:
+        try:
+            record = json.loads(line)
+        except ValueError:                    # blank, or cut short by a crash
+            continue
+        for change in (record.get("payload") or {}).get("delta") or []:
+            op, changed = change.get("op"), change.get("id")
+            if op == "append_entry":
+                entries.append(change["entry"])
+            elif op == "replace_entry":
+                entries = [change["entry"] if e.get("id") == changed else e for e in entries]
+            elif op == "remove_entry":
+                entries = [e for e in entries if e.get("id") != changed]
+            elif op == "set_history_entries":
+                entries = list(change["entries"])
+    return entries
+
+
+def parse_vibe_session(session: Path) -> dict:
+    for attempt in range(3):
+        try:
+            entries = read_vibe_history(session)
+            break
+        except (OSError, ValueError):         # Vibe may be saving a new generation as it closes
+            if attempt == 2:
+                raise
+            time.sleep(1)
+    out = empty_transcript()
+    raw = []
+    for e in entries:
+        times = [dt.datetime.fromtimestamp(e[k] / 1000, dt.timezone.utc).astimezone(TZ)
+                 for k in ("createdAt", "updatedAt") if isinstance(e.get(k), (int, float))]
+        out["stamps"] += times
+        ts = times[0] if times else None
+        if e.get("type") == "message" and e.get("role") in ("user", "assistant"):
+            text = "\n".join(part.get("text") or "" for part in e.get("content") or []
+                             if part.get("type") == "text").strip()
+            if text:
+                raw.append((ts, "user" if e["role"] == "user" else "vibe", text))
+        elif e.get("type") == "effect":
+            detail = e.get("detail") or {}
+            name = (detail.get("toolName") or detail.get("kind") or "").rpartition(".")[2]
+            inp = detail.get("input") if isinstance(detail.get("input"), dict) else {}
+            path = inp.get("file_path") or inp.get("path")
+            succeeded = ((e.get("state") or {}).get("output") or {}).get("type") == "success"
+            if name in ("write_file", "edit") and path and succeeded:
+                raw.append((ts, "file", path))
+            target = path or inp.get("command") or inp.get("url") or inp.get("query") or inp.get("description") or ""
+            raw.append((ts, "tool", f"{name} {str(target)[:200]}".strip()))
     return finish_transcript(out, raw)
 
 
@@ -999,6 +1080,31 @@ def call_claude(claude, model, project, files, digest):
     return call_summarizer("claude", None, claude, model, project, files, digest)
 
 
+def run_vibe(vibe, model, prompt, cwd, timeout, *options):
+    """Run Vibe headless. The prompt goes in on stdin, so its length and content never hit a command line."""
+    cmd = [vibe, "-p", "--output", "text"] + (["--model", model] if model else []) + list(options)
+    return subprocess.run(cmd, input=prompt, capture_output=True, text=True, timeout=timeout, cwd=str(cwd),
+                          env={**os.environ, CHILD_ENV: "1"}, encoding="utf-8", **_no_window())
+
+
+def call_vibe(vibe, model, project, files, digest):
+    vibe = vibe or shutil.which("vibe")
+    if not vibe:
+        log("summarize: vibe CLI not found")
+        return None
+    instructions = (SYSTEM / "prompts" / "summarize.md").read_text(encoding="utf-8") \
+        .replace("{project}", project).replace("{files}", ", ".join(files) or "none")
+    try:
+        r = run_vibe(vibe, model, instructions + "\n\nTranscript digest:\n" + digest, tempfile.gettempdir(), 300)
+    except Exception as exc:
+        log(f"summarize: vibe call failed: {exc}")
+        return None
+    if r.returncode != 0:
+        log(f"summarize: vibe exit {r.returncode}: {r.stderr.strip()[:300]}")
+        return None
+    return parse_vibe_output(r.stdout)
+
+
 def call_kimi(kimi, model, project, files, digest):
     kimi = kimi or shutil.which("kimi")
     if not kimi:
@@ -1037,6 +1143,10 @@ def parse_summary_output(out: str):
     body = re.sub(r"^##\s+", "### ", body, flags=re.M)
     return (title.group(1).strip() if title else "Session",
             slugify(slug.group(1) if slug else (title.group(1) if title else "session")), body)
+
+
+def parse_vibe_output(out: str):
+    return parse_kimi_output(out)
 
 
 parse_claude_output = parse_summary_output
@@ -1093,6 +1203,8 @@ def cmd_summarize(args) -> None:
             result = call_codex(args.codex, args.model, project, data["files"], digest)
         elif agent == "kimi":
             result = call_kimi(args.kimi, args.model, project, data["files"], digest)
+        elif agent == "mistral":
+            result = call_vibe(args.vibe, args.model, project, data["files"], digest)
         else:
             result = call_summarizer(args.backend, args.cli, args.claude, args.model or DEFAULT_MODEL,
                                      project, data["files"], digest)
@@ -1568,6 +1680,11 @@ def cmd_onboard(args) -> None:
           "(or the integration branch its CONTRIBUTING rules name).")
 
 
+def quarterly_review_due() -> bool:
+    today = now().date()
+    return today.month in (1, 4, 7, 10) and today.day <= 7
+
+
 def cmd_review(args) -> None:
     prompt = ("You are running the scheduled Midgard memory review. The current folder is the vault root. "
               "Read _system/prompts/weekly-review.md and follow it exactly. Only write files under Reviews/; "
@@ -1580,6 +1697,21 @@ def cmd_review(args) -> None:
         cmd = [kimi, "-p", prompt, "--output-format", "text"]
         if args.model:
             cmd += ["--model", args.model]
+    elif args.agent == "mistral":
+        name, vibe = "mistral", args.vibe or shutil.which("vibe")
+        if not vibe:
+            sys.exit("vibe CLI not found; pass --vibe /path/to/vibe")
+        # Headless Vibe refuses shell commands unless every command is approved, so run them here instead.
+        report = io.StringIO()
+        with redirect_stdout(report):
+            days = 90 if quarterly_review_due() else 7
+            cmd_review_data(argparse.Namespace(days=days))
+        r = run_vibe(vibe, args.model,
+                     f"{prompt}\n\nYou can't run shell commands in this session. The review-data output for the last {days} days is below, and "
+                     f"the archive command runs by itself when you finish.\n\n{report.getvalue()}",
+                     VAULT, 1800, "--trust", "--approval-policy", "accept-edits")
+        if r.returncode == 0:
+            cmd_archive(argparse.Namespace(days=90))
     else:
         name, cli, spec = resolve_backend(args.backend, args.cli, args.claude)
         if not cli or not spec:
@@ -1591,10 +1723,11 @@ def cmd_review(args) -> None:
         cmd = _build_backend_cmd(spec, "review", cli, prompt, eff_model)
         if not cmd:
             sys.exit(f"Backend {name} does not define a review command")
-    env = dict(os.environ)
-    env[CHILD_ENV] = "1"
-    r = subprocess.run(cmd, cwd=str(VAULT), env=env, capture_output=True, text=True,
-                       timeout=1800, encoding="utf-8", **_no_window())
+    if args.agent != "mistral":
+        env = dict(os.environ)
+        env[CHILD_ENV] = "1"
+        r = subprocess.run(cmd, cwd=str(VAULT), env=env, capture_output=True, text=True,
+                           timeout=1800, encoding="utf-8", **_no_window())
     log(f"review ({name}): exit {r.returncode}: {(r.stdout or r.stderr).strip()[-300:]}")
     print((r.stdout or r.stderr).strip())
     if r.returncode != 0:
@@ -1620,16 +1753,17 @@ def main() -> None:
     ap.add_argument("--vault", type=Path, help="use another vault for notes and configuration")
     sub = ap.add_subparsers(dest="cmd", required=True)
     p = sub.add_parser("session-start")
-    p.add_argument("--agent", "--client", choices=("auto", "claude", "codex", "gemini", "antigravity", "kimi"), default="auto")
+    p.add_argument("--agent", "--client", choices=("auto", "claude", "codex", "gemini", "antigravity", "kimi", "mistral"), default="auto")
     p = sub.add_parser("session-stop")
     p.add_argument("--agent", "--client", choices=("claude", "kimi"), default="claude")
     p = sub.add_parser("session-end")
-    p.add_argument("--agent", "--client", choices=("auto", "claude", "codex", "gemini", "antigravity", "kimi"), default="auto")
+    p.add_argument("--agent", "--client", choices=("auto", "claude", "codex", "gemini", "antigravity", "kimi", "mistral"), default="auto")
     p.add_argument("--backend")
     p.add_argument("--cli")
     p.add_argument("--claude")
     p.add_argument("--codex")
     p.add_argument("--kimi")
+    p.add_argument("--vibe")
     p.add_argument("--model")
     p = sub.add_parser("summarize")
     p.add_argument("job")
@@ -1639,6 +1773,7 @@ def main() -> None:
     p.add_argument("--claude")
     p.add_argument("--codex")
     p.add_argument("--kimi")
+    p.add_argument("--vibe")
     p.add_argument("--model")
     p = sub.add_parser("thread-path")
     p.add_argument("--cwd")
@@ -1668,12 +1803,13 @@ def main() -> None:
     p.add_argument("file")
     sub.add_parser("git-sync")
     p = sub.add_parser("review")
-    p.add_argument("--agent", choices=("claude", "kimi"), default="claude",
-                   help="kimi: review with Kimi Code instead of the configured backend")
+    p.add_argument("--agent", choices=("claude", "kimi", "mistral"), default="claude",
+                   help="kimi or mistral: review with that agent instead of the configured backend")
     p.add_argument("--backend")
     p.add_argument("--cli")
     p.add_argument("--claude")
     p.add_argument("--kimi")
+    p.add_argument("--vibe")
     p.add_argument("--model")
     p = sub.add_parser("install-kit")
     p.add_argument("--repo", default=".")
