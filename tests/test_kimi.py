@@ -200,3 +200,18 @@ def test_kimi_session_end_discovers_and_summarizes(env):
     log = (env.home / ".midgard" / "midgard.log").read_text()
     assert "summarize: kimi " in log
     assert "summarize: claude " not in log
+
+
+def test_kimi_install_uses_kimi_code_home(env):
+    import subprocess
+    import sys
+
+    env.init()
+    custom = env.tmp / "custom-kimi-home"
+    result = subprocess.run(
+        [sys.executable, str(env.vault / "_system" / "install.py"), "--kimi", "--no-schedule"],
+        env=dict(env.env, KIMI_CODE_HOME=str(custom)), capture_output=True, text=True,
+        encoding="utf-8", stdin=subprocess.DEVNULL, cwd=str(env.tmp))
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert (custom / "config.toml").exists()
+    assert not (env.home / ".kimi-code" / "config.toml").exists()

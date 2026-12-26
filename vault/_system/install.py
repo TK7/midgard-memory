@@ -486,7 +486,9 @@ def main() -> None:
     ap.add_argument("--uninstall", action="store_true")
     ap.add_argument("--kimi", action="store_true", help="wire Kimi Code instead of Claude Code")
     ap.add_argument("--kimi-cli", help="path to the kimi CLI (default: found on PATH)")
-    ap.add_argument("--kimi-dir", default=str(Path.home() / ".kimi-code"), help=argparse.SUPPRESS)
+    ap.add_argument("--kimi-dir", default=str(Path(os.environ.get("KIMI_CODE_HOME") or
+                                                   (Path.home() / ".kimi-code")).expanduser()),
+                    help=argparse.SUPPRESS)
     ap.add_argument("--kimi-model", default="", help="model for Kimi summaries and reviews (default: CLI choice)")
     ap.add_argument("--claude", help="path to the claude CLI (default: found on PATH)")
     ap.add_argument("--model", help="model for session summaries (default: config summary_model)")
