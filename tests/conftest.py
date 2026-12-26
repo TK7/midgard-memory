@@ -44,7 +44,10 @@ class Env:
 
     def install(self, *args, check=True):
         r = subprocess.run([sys.executable, str(self.vault / "_system" / "install.py"), *args,
-                            "--claude-dir", str(self.home / ".claude"), "--no-schedule"],
+                            "--claude-dir", str(self.home / ".claude"),
+                            "--gemini-dir", str(self.home / ".gemini"),
+                            "--antigravity-dir", str(self.home / ".gemini" / "config"),
+                            "--no-schedule"],
                            env=self.env, capture_output=True, text=True, encoding="utf-8",
                            stdin=subprocess.DEVNULL, cwd=str(self.tmp))
         if check and r.returncode != 0:

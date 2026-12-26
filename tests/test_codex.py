@@ -93,7 +93,7 @@ def test_codex_hooks_read_and_log_project_memory(env, paginated):
                 stdin=json.dumps(payload))
     thread, = env.wait_for("2026-03-02/*.md")
     note = thread.read_text(encoding="utf-8")
-    assert 'client: "codex"' in note and 'branch: "fix/login"' in note
+    assert 'agent: "codex"' in note and 'branch: "fix/login"' in note
     assert "Fix the login bug API_KEY=[REDACTED]" in note and "login.py" in note
     assert "Old prompt" not in note and "supersecretvalue" not in note
     env.wait_for("2026-03-02.md")

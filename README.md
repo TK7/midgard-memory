@@ -1,8 +1,8 @@
 # Midgard
 
-**Long-term memory for Claude Code, local Codex and Kimi Code, kept in an Obsidian vault you own.**
+**Long-term memory for coding agents (Claude Code, Codex, Gemini CLI, Antigravity, Kimi Code, and more), kept in an Obsidian vault you own.**
 
-Every coding-agent session starts from zero. Midgard gives each session the context it needs: your standing preferences, what this project is and how it's built, and what was decided and left open last time. Every session also leaves a short, readable entry behind. It's all plain Markdown in an Obsidian vault, so you can read it, edit it, search it and keep it forever.
+Every coding agent session starts from zero. Midgard gives each session the context it needs: your standing preferences, what this project is and how it's built, and what was decided and left open last time. Every session also leaves a short, readable entry behind. It's all plain Markdown in an Obsidian vault, so you can read it, edit it, search it and keep it forever.
 
 ```
                     ┌──────────────── Obsidian vault ("Midgard") ────────────────┐
@@ -10,34 +10,34 @@ Every coding-agent session starts from zero. Midgard gives each session the cont
    hook loads:      │ Projects/<name>/Memory.md   this project's purpose & rules │
                     │ Daily/…                 last 3 threads: decisions, open items│
                     └──────────────────────────────────────────────────────────────┘
- session ends   ──▶  a summary is written to Daily/2026-03-02/<project>-<client>-<session>.md
-                     and listed in that day's note
+ session ends   ──▶  a summary is written to Daily/2026-03-02/<project>-<agent>-<session>.md
+   (or /log)         and listed in that day's note
  every week     ──▶  a review proposes which tenet candidates become tenets;
                      you tick boxes, then apply them
 ```
 
 ## What you get
 
-- **Session memory with no copy-pasting.** A SessionStart hook loads the global tenets, the current project's memory, and recent decisions and open items. The project is detected from the repo's git remote.
-- **Automatic session logs.** When an eligible session ends, a detached process summarizes it with `claude -p`, `codex exec` or `kimi -p` into Goal / Done / Decisions / Open items / Files touched / Tenet candidates. Common secret formats are redacted first.
-- **Local Claude Code, Codex and Kimi Code support.** Independent installers preserve each host's existing configuration. All hosts share the same vault, registry, thread format, review workflow, and GitHub bridge.
-- **One file per session.** Claude Code, Codex and Kimi Code can checkpoint in parallel using separate files. Each day's thread list is a generated file that the daily note embeds.
+- **Session memory with no copy-pasting.** A `SessionStart` hook loads the global tenets, the current project's memory, and recent decisions and open items for Claude Code, Codex, Gemini CLI, Antigravity, and Kimi Code. The project is detected from the repo's git remote.
+- **Automatic or explicit session logs.** Claude Code and Gemini CLI summarize finished sessions in the background via a configurable CLI backend (`claude`, `gemini`, `auto`, or custom backends in `config.json`). Codex and Kimi Code sessions are summarized with their own CLIs (`codex exec`, `kimi -p`). Antigravity uses explicit `/log` (`midgard-log` skill) and end-of-task logging. Common secret formats are redacted first.
+- **One file per session, conflict-safe across agents.** Each session writes its own file, named after the agent and session, never another session's file. Each day's thread list is a generated file that the daily note embeds; cloud/remote sessions only publish thread files and never edit daily notes directly.
 - **Curated, not bloated.** Agents never edit your Memory files on their own. They propose tenet candidates, a weekly review turns them into checkboxes, and you approve what sticks. A quarterly review looks for contradictions, unused tenets and duplicates. Files have line caps.
-- **Works with Claude Code on the web.** A small kit in each repo lets cloud sessions clone the vault from a private GitHub repo, load it, and push their entries back. One computer syncs the vault with GitHub every 5 minutes.
-- **Plain files, standard library.** Python 3.10+, no runtime dependencies. The test suite runs on macOS, Windows and Linux.
+- **Works in cloud and remote sessions.** A multi-agent repo kit (`.claude/`, `.agents/`, `.gemini/`, `CLAUDE.md`, `AGENTS.md`) lets cloud sessions use an attached vault repo or clone it from GitHub, load context, and publish thread entries back. One computer syncs the vault with GitHub every 5 minutes.
+- **Plain files, standard library.** Python 3.10+, no dependencies. The test suite runs on macOS, Windows and Linux.
 
 ## Quick start with Claude Code
 
 1. Copy the `vault/` folder from this repo to where you keep Obsidian vaults, and open it in Obsidian.
 2. In a terminal, from the vault folder:
    ```
-   python _system/install.py --init      # your name, the GitHub repo for the vault, timezone
-   python _system/install.py             # Claude Code, unchanged
-   python _system/install.py --kimi      # or Kimi Code
+   python3 _system/install.py --init               # your name, the GitHub repo for the vault, timezone
+   python3 _system/install.py --target all         # wires Claude Code, Gemini CLI, and Antigravity
+   # or pick specific agents: --target claude | --target gemini,antigravity
+   python3 _system/install.py --kimi               # wires Kimi Code
    ```
-   On macOS and Linux, use `python3` if that is how your Python 3 installation is exposed.
-3. In each project repo, register it: `python <vault>/_system/midgard.py onboard my-app --repo .` For local-only use, `register my-app` is enough.
-4. Start Claude Code or Kimi Code in that repo and ask *"What Midgard project is this?"*
+   On Windows, use `python` instead of `python3`.
+3. In each project repo, register it: `python3 <vault>/_system/midgard.py onboard my-app --repo .` For local-only use, `register my-app` is enough.
+4. Start a session in that repo and ask *"What Midgard project is this?"*
 
 Full guide: **[docs/quickstart.md](docs/quickstart.md)**. Kimi-specific setup: **[docs/walkthrough-kimi.md](docs/walkthrough-kimi.md)**.
 

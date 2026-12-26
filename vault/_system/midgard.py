@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Midgard: long-term memory for Claude Code, Codex and Kimi Code in an Obsidian vault.
+"""Midgard: long-term memory for coding agents (Claude Code, Codex, Gemini CLI, Antigravity, Kimi Code, ...),
+kept in an Obsidian vault.
 
 Lives in <vault>/_system/ and travels with the vault. Settings come from
 _system/config.json (written by `install.py --init`).
@@ -7,25 +8,26 @@ Standard library only, Python 3.10+. Hook handlers never fail loudly: any
 error is written to ~/.midgard/midgard.log and the hook exits 0.
 
 Subcommands
-  session-start          SessionStart hook (reads hook JSON on stdin)
+  session-start          SessionStart hook (reads hook JSON on stdin; auto-detects agent)
   session-stop           Kimi Stop hook; caches the main agent transcript path
   session-end            SessionEnd hook; queues a detached summarize job
   summarize JOB          write the thread entry for a finished session
-  thread-path            print a thread file path for a manual checkpoint
-  daily [--date D]       rebuild the thread embeds in a daily note
+  thread-path            print a collision-safe thread file path for a manual /log
+  daily [--date D]       rebuild the thread embeds in a daily note (locked + atomic)
   register PROJECT       map the current repo's git remote to PROJECT
   archive [--days N]     move daily notes older than N days to Archive/
   review-data [--days N] caps, decisions and tenet candidates for reviews
-  review                 run the weekly/quarterly review with the selected agent CLI
+  review                 run the weekly (and, when due, quarterly) review via the configured backend or Kimi
   context [--cwd DIR]    print the session-start context (debugging)
   publish FILE           cloud sessions: commit and push a thread file to GitHub
   git-sync               scheduled every 5 min on the sync computer: sync the vault with GitHub
-  install-kit --repo DIR add the Midgard repo kit to a project repo (idempotent)
+  install-kit --repo DIR add the Midgard repo kit to a project repo (idempotent; --agents adds more than Claude)
   onboard PROJECT --repo DIR   register + publish + install-kit, in one step
 """
 from __future__ import annotations
 
 import argparse
+from contextlib import contextmanager
 import datetime as dt
 import errno
 import hashlib
@@ -39,7 +41,6 @@ import sys
 import tempfile
 import time
 import uuid
-from contextlib import contextmanager
 from pathlib import Path
 
 SYSTEM = Path(__file__).resolve().parent
@@ -53,13 +54,16 @@ STATE_DIR = Path.home() / ".midgard"
 MARK_START = "<!-- threads:start -->"
 MARK_END = "<!-- threads:end -->"
 DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
-IS_CLOUD = os.environ.get("CLAUDE_CODE_REMOTE") == "true"
+IS_CLOUD = (
+    os.environ.get("CLAUDE_CODE_REMOTE") == "true"
+    or os.environ.get("MIDGARD_CLOUD", "").lower() in ("1", "true", "yes")
+)
 GIT = shutil.which("git") or "git"
 
 
 def configure_vault(vault: Path) -> None:
     global VAULT, DAILY, PROJECTS, REVIEWS, ARCHIVE, REGISTRY, GLOBAL_MEMORY
-    global CONFIG, OWNER, GLOBAL_CAP, PROJECT_CAP, RECENT_THREADS, DEFAULT_MODEL, GIT_DIR, TZ
+    global CONFIG, OWNER, GLOBAL_CAP, PROJECT_CAP, RECENT_THREADS, DEFAULT_BACKEND, DEFAULT_MODEL, GIT_DIR, TZ
     VAULT = vault
     DAILY = vault / "Daily"
     PROJECTS = vault / "Projects"
@@ -77,6 +81,7 @@ def configure_vault(vault: Path) -> None:
     GLOBAL_CAP = int(CONFIG.get("global_cap", 200))
     PROJECT_CAP = int(CONFIG.get("project_cap", 150))
     RECENT_THREADS = int(CONFIG.get("recent_threads", 3))
+    DEFAULT_BACKEND = CONFIG.get("summary_backend") or "auto"
     DEFAULT_MODEL = CONFIG.get("summary_model") or "sonnet"
     GIT_DIR = Path(os.path.expanduser(CONFIG.get("git_dir") or "~/.midgard/git"))
     TZ = None
@@ -205,11 +210,11 @@ def thread_files():
             for p in d.glob("*.md")]
 
 
-def threads_by_session(sid: str, client: str = "claude"):
+def threads_by_session(sid: str, agent: str = "claude"):
     if not sid:
         return []
     return [p for p in thread_files() if (meta := read_note(p)[0]).get("session_id") == sid
-            and meta.get("client", "claude") == client]
+            and meta.get("agent", "claude") == agent]
 
 
 def recent_threads(project: str, n: int):
@@ -222,13 +227,13 @@ def recent_threads(project: str, n: int):
     return items[:n]
 
 
-def session_thread_path(start: dt.datetime, project: str, client: str, sid: str) -> Path:
+def session_thread_path(start: dt.datetime, project: str, agent: str, sid: str) -> Path:
     """This session's file for the day; a session resumed on a later day gets a file under that day."""
-    same_day = sorted(p for p in threads_by_session(sid, client) if p.parent.name == f"{start:%Y-%m-%d}")
+    same_day = sorted(p for p in threads_by_session(sid, agent) if p.parent.name == f"{start:%Y-%m-%d}")
     if same_day:
         return same_day[-1]
     tag = hashlib.sha256((sid or uuid.uuid4().hex).encode()).hexdigest()[:16]
-    return DAILY / f"{start:%Y-%m-%d}" / f"{file_project(project)}-{client}-{tag}.md"
+    return DAILY / f"{start:%Y-%m-%d}" / f"{file_project(project)}-{slugify(agent, 1)}-{tag}.md"
 
 
 def strip_frontmatter(path: Path) -> str:
@@ -356,30 +361,61 @@ def vault_sync_lock(wait: float = 0):
 
 # ---------------------------------------------------------------- hooks
 
-def build_context(cwd, sid: str, start: dt.datetime, client: str = "claude") -> str:
+def detect_agent(payload: dict, requested: str = "auto") -> str:
+    if requested and requested != "auto":
+        return requested.lower()
+    if any(k in payload for k in ("conversationId", "workspacePaths", "artifactDirectoryPath", "transcriptPath")):
+        return "antigravity"
+    if os.environ.get("GEMINI_CLI"):
+        return "gemini"
+    return "claude"
+
+
+def payload_cwd(payload: dict) -> str:
+    ws = payload.get("workspacePaths")
+    return payload.get("cwd") or (ws[0] if isinstance(ws, list) and ws else None) or os.getcwd()
+
+
+def payload_session_id(payload: dict) -> str:
+    return str(payload.get("session_id") or payload.get("conversationId") or "")
+
+
+def payload_transcript_path(payload: dict) -> str:
+    return str(payload.get("transcript_path") or payload.get("transcriptPath") or "")
+
+
+def build_context(cwd, sid: str, start: dt.datetime, agent: str = "claude") -> str:
     project, remote = project_for(cwd)
+    if agent == "codex":
+        log_note = ("Midgard logs eligible Codex sessions automatically when the session ends. "
+                    "Use the session ID above with Midgard's checkpoint command to record work in progress.")
+    elif IS_CLOUD:
+        log_note = (
+            "This is a cloud session: write or update the thread log before your final message for each task, "
+            f"from {(SYSTEM / 'templates' / 'thread.md').as_posix()} with logged_by: cloud and agent: {agent}, "
+            f"then publish it with `python3 {(SYSTEM / 'midgard.py').as_posix()} publish <file>`. "
+            "Never edit Daily/YYYY-MM-DD.md directly in a cloud session."
+        )
+    elif agent == "antigravity":
+        log_note = (
+            "Write or update that thread log at the end of a task or when asked to /log, "
+            f"from {(SYSTEM / 'templates' / 'thread.md').as_posix()} with logged_by: manual and agent: antigravity, "
+            f"then run `python3 {(SYSTEM / 'midgard.py').as_posix()} daily` to refresh today's daily note."
+        )
+    else:
+        log_note = "A summary of this session is written to that thread log automatically when the session ends."
     parts = [
         f"Midgard memory vault: {VAULT.as_posix()}",
         f"Midgard project for this session: {project}"
         + (f" (repo {remote})" if remote else " (no registered repo; logs under _general)"),
-        f"Midgard session id: {sid or 'unknown'}; session start {start:%Y-%m-%d %H:%M}",
+        f"Midgard session id: {sid or 'unknown'}; agent: {agent}; session start {start:%Y-%m-%d %H:%M}",
     ]
-    if client == "codex":
-        parts.append("Midgard logs eligible Codex sessions automatically when the session ends. "
-                     "Use the session ID above with Midgard's checkpoint command to record work in progress.")
-    else:
-        tpath = session_thread_path(start, project, client, sid)
-        parts.extend([
-            f"Thread log file for /log checkpoints: {tpath.as_posix()}",
-            ("This is a cloud session: the thread log is written by Claude before its final message for a task, "
-             f"from {(SYSTEM / 'templates' / 'thread.md').as_posix()} with logged_by: cloud, then published with "
-             f"`python3 {(SYSTEM / 'midgard.py').as_posix()} publish <file>`."
-             if IS_CLOUD else
-             "A summary of this session is written to that thread log automatically when the session ends."),
-        ])
+    if agent != "codex":
+        parts.append(f"Thread log file for /log checkpoints: {session_thread_path(start, project, agent, sid).as_posix()}")
+    parts.append(log_note)
     parts.append(f"Memory.md files change only through {OWNER}'s reviews; "
                  "durable rules go under Tenet candidates in the thread log.")
-    if (IS_CLOUD or client in ("codex", "kimi")) and GLOBAL_MEMORY.exists():
+    if (IS_CLOUD or agent in ("codex", "kimi")) and GLOBAL_MEMORY.exists():
         parts.append(f"\n## Global memory (Memory.md)\n{strip_frontmatter(GLOBAL_MEMORY)}")
     pm = PROJECTS / project / "Memory.md"
     if pm.exists():
@@ -401,13 +437,17 @@ def build_context(cwd, sid: str, start: dt.datetime, client: str = "claude") -> 
 def cmd_session_start(args) -> None:
     if os.environ.get(CHILD_ENV):
         return
-    if args.client == "codex" and not GLOBAL_MEMORY.is_file():
+    if args.agent == "codex" and not GLOBAL_MEMORY.is_file():
         log("session-start: vault Memory.md is unavailable")
         return
     payload = read_hook_input()
-    ctx = build_context(payload.get("cwd") or os.getcwd(), payload.get("session_id", ""), now(), args.client)
-    print(json.dumps({"hookSpecificOutput": {"hookEventName": "SessionStart",
-                                             "additionalContext": ctx}}))
+    agent = detect_agent(payload, getattr(args, "agent", "auto"))
+    ctx = build_context(payload_cwd(payload), payload_session_id(payload), now(), agent=agent)
+    if agent == "antigravity":
+        print(json.dumps({"injectSteps": [{"systemMessage": {"systemMessage": ctx}}]}))
+    else:
+        print(json.dumps({"hookSpecificOutput": {"hookEventName": "SessionStart",
+                                                 "additionalContext": ctx}}))
 
 
 def kimi_cache_path(sid: str) -> Path:
@@ -464,33 +504,33 @@ def spawn_detached(cmd) -> None:
 def cmd_session_end(args) -> None:
     if os.environ.get(CHILD_ENV):
         return
-    if args.client == "codex" and not GLOBAL_MEMORY.is_file():
+    if args.agent == "codex" and not GLOBAL_MEMORY.is_file():
         log("session-end: vault Memory.md is unavailable")
         return
     payload = read_hook_input()
-    if args.client == "kimi":
+    agent = detect_agent(payload, args.agent)
+    if agent == "kimi":
         transcript = kimi_transcript(payload)
-        if transcript is None:
-            return
-        payload["transcript_path"] = str(transcript)
-    elif not payload.get("transcript_path"):
+        tp = str(transcript) if transcript else ""
+    else:
+        tp = payload_transcript_path(payload)
+    if not tp:
         return
+    sid = payload_session_id(payload)
     queue = STATE_DIR / "queue"
     queue.mkdir(parents=True, exist_ok=True)
+    payload["transcript_path"] = tp
+    payload["session_id"] = sid
+    payload["cwd"] = payload_cwd(payload)
+    payload["agent"] = agent
     payload["ended_at"] = now().isoformat(timespec="seconds")
     payload["machine"] = platform.node()
-    payload["client"] = args.client
     with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=queue, suffix=".json", delete=False) as f:
         json.dump(payload, f)
-    cmd = [sys.executable, str(Path(__file__).resolve()), "--vault", str(VAULT), "summarize", f.name]
-    if args.model:
-        cmd += ["--model", args.model]
-    if args.claude:
-        cmd += ["--claude", args.claude]
-    if args.kimi:
-        cmd += ["--kimi", args.kimi]
-    if args.codex:
-        cmd += ["--codex", args.codex]
+    cmd = [sys.executable, str(Path(__file__).resolve()), "--vault", str(VAULT), "summarize", f.name, "--agent", agent]
+    for option in ("model", "backend", "cli", "claude", "codex", "kimi"):
+        if value := getattr(args, option):
+            cmd += [f"--{option}", value]
     spawn_detached(cmd)
 
 
@@ -543,12 +583,29 @@ def finish_transcript(out: dict, raw: list) -> dict:
     return out
 
 
-def parse_transcript(path: Path, client: str = "claude") -> dict:
+EDIT_TOOLS = {
+    "Edit", "Write", "MultiEdit", "NotebookEdit",
+    "write_file", "replace", "edit_file",
+    "write_to_file", "replace_file_content", "multi_replace_file_content",
+}
+
+
+def _record_tool(ts, name: str, inp: dict, raw: list) -> None:
+    fp = (inp.get("file_path") or inp.get("notebook_path")
+          or inp.get("TargetFile") or inp.get("path"))
+    if name in EDIT_TOOLS and fp:
+        raw.append((ts, "file", str(fp)))
+    detail = (fp or inp.get("command") or inp.get("CommandLine") or inp.get("pattern")
+              or inp.get("url") or inp.get("description") or "")
+    raw.append((ts, "tool", f"{name} {str(detail)[:200]}".strip()))
+
+
+def parse_transcript(path: Path, agent: str = "claude") -> dict:
     if path.name == "wire.jsonl":
         return parse_kimi_transcript(path)
     out = empty_transcript()
     raw = []   # (ts, kind, payload) so the old part of a resumed session can be dropped
-    if client == "codex":
+    if agent == "codex":
         _parse_codex_lines(path, out, raw)
     else:
         _parse_lines(path, out, raw)
@@ -707,46 +764,79 @@ def _parse_codex_lines(path: Path, out: dict, raw: list) -> None:
                     out["stamps"].append(ts)
 
 
-def _parse_lines(path: Path, out: dict, raw: list) -> None:
+def _parse_gemini_messages(messages: list, out: dict, raw: list) -> None:
     last_ts = None
-    with open(path, encoding="utf-8", errors="replace") as f:
-        for line in f:
-            try:
-                e = json.loads(line)
-            except Exception:
+    for m in messages:
+        if not isinstance(m, dict):
+            continue
+        ts = parse_ts(m["timestamp"]) if isinstance(m.get("timestamp"), str) else None
+        if ts:
+            out["stamps"].append(ts)
+            last_ts = ts
+        ts = ts or last_ts
+        mtype = (m.get("type") or m.get("role") or "").lower()
+        if mtype not in ("user", "gemini", "model", "assistant"):
+            continue
+        content = m.get("content")
+        if isinstance(content, str) and content.strip():
+            raw.append((ts, "user" if mtype == "user" else "claude", content.strip()))
+        elif isinstance(content, list):
+            for part in content:
+                if isinstance(part, dict) and isinstance(part.get("text"), str) and part["text"].strip():
+                    raw.append((ts, "user" if mtype == "user" else "claude", part["text"].strip()))
+        for tc in m.get("toolCalls") or []:
+            if isinstance(tc, dict):
+                _record_tool(ts, tc.get("name", ""), tc.get("args") or tc.get("input") or {}, raw)
+
+
+def _parse_lines(path: Path, out: dict, raw: list) -> None:
+    text = path.read_text(encoding="utf-8", errors="replace")
+    stripped = text.lstrip()
+    if stripped.startswith("{"):
+        try:
+            doc = json.loads(stripped)
+            if isinstance(doc, dict) and isinstance(doc.get("messages"), list):
+                out["cwd"] = doc.get("cwd") or out["cwd"]
+                out["branch"] = doc.get("gitBranch") or out["branch"]
+                _parse_gemini_messages(doc["messages"], out, raw)
+                return
+        except json.JSONDecodeError:
+            pass
+    last_ts = None
+    for line in text.split("\n"):      # not splitlines(): JSON strings may hold U+2028 and friends
+        try:
+            e = json.loads(line)
+        except Exception:
+            continue
+        if not isinstance(e, dict):
+            continue
+        ts = parse_ts(e["timestamp"]) if isinstance(e.get("timestamp"), str) else None
+        if ts:
+            out["stamps"].append(ts)
+            last_ts = ts
+        ts = ts or last_ts
+        out["cwd"] = e.get("cwd") or out["cwd"]
+        out["branch"] = e.get("gitBranch") or out["branch"]
+        etype = (e.get("type") or e.get("role") or "").lower()
+        if e.get("isMeta") or e.get("isSidechain") or etype not in ("user", "assistant", "gemini", "model"):
+            continue
+        role = "user" if etype == "user" else "assistant"
+        content = (e.get("message") or {}).get("content") if isinstance(e.get("message"), dict) else e.get("content")
+        blocks = [{"type": "text", "text": content}] if isinstance(content, str) else (
+            content if isinstance(content, list) else [])
+        for b in blocks:
+            if not isinstance(b, dict):
                 continue
-            if not isinstance(e, dict):
-                continue
-            ts = parse_ts(e["timestamp"]) if isinstance(e.get("timestamp"), str) else None
-            if ts:
-                out["stamps"].append(ts)
-                last_ts = ts
-            ts = ts or last_ts
-            out["cwd"] = e.get("cwd") or out["cwd"]
-            out["branch"] = e.get("gitBranch") or out["branch"]
-            if e.get("isMeta") or e.get("isSidechain") or e.get("type") not in ("user", "assistant"):
-                continue
-            role = e["type"]
-            content = (e.get("message") or {}).get("content")
-            blocks = [{"type": "text", "text": content}] if isinstance(content, str) else (
-                content if isinstance(content, list) else [])
-            for b in blocks:
-                if not isinstance(b, dict):
+            if b.get("type") == "text" or ("text" in b and "type" not in b):
+                txt = (b.get("text") or "").strip()
+                if not txt or txt.startswith("<local-command-stdout>"):
                     continue
-                if b.get("type") == "text":
-                    txt = (b.get("text") or "").strip()
-                    if not txt or txt.startswith("<local-command-stdout>"):
-                        continue
-                    raw.append((ts, "user" if role == "user" else "claude", txt))
-                elif b.get("type") == "tool_use":
-                    name = b.get("name", "")
-                    inp = b.get("input") or {}
-                    fp = inp.get("file_path") or inp.get("notebook_path")
-                    if name in ("Edit", "Write", "MultiEdit", "NotebookEdit") and fp:
-                        raw.append((ts, "file", fp))
-                    detail = fp or inp.get("path") or inp.get("command") or inp.get("pattern") \
-                        or inp.get("url") or inp.get("description") or ""
-                    raw.append((ts, "tool", f"{name} {str(detail)[:200]}".strip()))
+                raw.append((ts, "user" if role == "user" else "claude", txt))
+            elif b.get("type") == "tool_use":
+                _record_tool(ts, b.get("name", ""), b.get("input") or {}, raw)
+        for tc in e.get("toolCalls") or []:
+            if isinstance(tc, dict):
+                _record_tool(ts, tc.get("name", ""), tc.get("args") or tc.get("input") or {}, raw)
 
 
 def build_digest(turns) -> str:
@@ -757,26 +847,122 @@ def build_digest(turns) -> str:
     return redact(text)
 
 
-def call_claude(claude, model, project, files, digest):
-    claude = claude or shutil.which("claude")
-    if not claude:
-        log("summarize: claude CLI not found")
+# Extensible CLI backend registry (future backends like codex, kimi, mistral can be added here
+# or declared under "custom_backends" in _system/config.json).
+REVIEW_TOOLS = "Read,Glob,Grep,Write,Edit,Bash(python3 _system/midgard.py:*),Bash(python _system/midgard.py:*)"
+
+
+def _claude_summarize_cmd(cli: str, instructions: str, model: str) -> list:
+    cmd = [cli, "-p", instructions]
+    if model:
+        cmd += ["--model", model]
+    return cmd + ["--output-format", "text", "--settings", json.dumps({"disableAllHooks": True})]
+
+
+def _claude_review_cmd(cli: str, prompt: str, model: str) -> list:
+    cmd = [cli, "-p", prompt]
+    if model:
+        cmd += ["--model", model]
+    return cmd + ["--permission-mode", "acceptEdits", "--allowedTools", REVIEW_TOOLS]
+
+
+def _gemini_summarize_cmd(cli: str, instructions: str, model: str) -> list:
+    cmd = [cli, "-p", instructions]
+    if model:
+        cmd += ["-m", model]
+    return cmd + ["--output-format", "text"]
+
+
+def _gemini_review_cmd(cli: str, prompt: str, model: str) -> list:
+    cmd = [cli, "-p", prompt]
+    if model:
+        cmd += ["-m", model]
+    return cmd + ["--approval-mode", "auto_edit"]
+
+
+BACKENDS = {
+    "claude": {
+        "bin": "claude",
+        "default_model": "sonnet",
+        "summarize": _claude_summarize_cmd,
+        "review": _claude_review_cmd,
+    },
+    "gemini": {
+        "bin": "gemini",
+        "default_model": "",
+        "summarize": _gemini_summarize_cmd,
+        "review": _gemini_review_cmd,
+    },
+}
+
+
+def _render_custom_cmd(template: list, cli: str, prompt: str, model: str) -> list:
+    out = []
+    for part in template:
+        if part == "{model}" and not model:
+            continue
+        out.append(part.replace("{cli}", cli).replace("{prompt}", prompt).replace("{model}", model))
+    return out
+
+
+def resolve_backend(backend: str | None = None, cli_override: str | None = None,
+                    claude_override: str | None = None) -> tuple[str | None, str | None, dict | None]:
+    """Return (backend_name, cli_path, spec_dict) or (None, None, None)."""
+    custom = CONFIG.get("custom_backends") if isinstance(CONFIG.get("custom_backends"), dict) else {}
+    req = (backend or DEFAULT_BACKEND or "auto").lower()
+    if claude_override and req == "auto" and not cli_override:
+        return "claude", claude_override, BACKENDS["claude"]
+    if req == "auto":
+        for name in ("claude", "gemini", *custom.keys()):
+            spec = BACKENDS.get(name) or custom.get(name)
+            if not isinstance(spec, dict):
+                continue
+            found = cli_override or shutil.which(spec.get("bin", name))
+            if found:
+                return name, found, spec
+        return None, None, None
+    spec = BACKENDS.get(req) or custom.get(req)
+    if not isinstance(spec, dict):
+        return req, None, None
+    cli = cli_override or (claude_override if req == "claude" else None) or shutil.which(spec.get("bin", req))
+    return req, cli, spec
+
+
+def _build_backend_cmd(spec: dict, kind: str, cli: str, prompt: str, model: str) -> list | None:
+    builder = spec.get(kind)
+    if callable(builder):
+        return builder(cli, prompt, model)
+    if isinstance(builder, list):
+        return _render_custom_cmd(builder, cli, prompt, model)
+    return None
+
+
+def call_summarizer(backend, cli_override, claude_override, model, project, files, digest):
+    name, cli, spec = resolve_backend(backend, cli_override, claude_override)
+    if not cli or not spec:
+        log(f"summarize: backend {name or backend or 'auto'} CLI not found")
         return None
+    eff_model = model if model is not None else spec.get("default_model", "")
+    # Avoid passing a Claude-only default model (e.g. "sonnet") to non-Claude backends unless explicitly set.
+    if name != "claude" and eff_model == DEFAULT_MODEL and CONFIG.get("summary_backend", "auto") == "auto":
+        eff_model = spec.get("default_model", "")
     prompt_path = SYSTEM / "prompts" / "summarize.md"
     instructions = prompt_path.read_text(encoding="utf-8") \
         .replace("{project}", project).replace("{files}", ", ".join(files) or "none")
+    cmd = _build_backend_cmd(spec, "summarize", cli, instructions, eff_model)
+    if not cmd:
+        log(f"summarize: backend {name} has no summarize command")
+        return None
     env = dict(os.environ)
     env[CHILD_ENV] = "1"
-    cmd = [claude, "-p", instructions, "--model", model, "--output-format", "text",
-           "--settings", json.dumps({"disableAllHooks": True})]
     try:
         r = subprocess.run(cmd, input=digest, capture_output=True, text=True, timeout=300,
                            cwd=tempfile.gettempdir(), env=env, encoding="utf-8", **_no_window())
     except Exception as exc:
-        log(f"summarize: claude call failed: {exc}")
+        log(f"summarize: {name} call failed: {exc}")
         return None
     if r.returncode != 0:
-        log(f"summarize: claude exit {r.returncode}: {r.stderr.strip()[:300]}")
+        log(f"summarize: {name} exit {r.returncode}: {r.stderr.strip()[:300]}")
         return None
     return parse_summary_output(r.stdout)
 
@@ -807,6 +993,10 @@ def call_codex(codex, model, project, files, digest):
     except (OSError, subprocess.SubprocessError, UnicodeError) as exc:
         log(f"summarize: Codex call failed ({type(exc).__name__})")
         return None
+
+
+def call_claude(claude, model, project, files, digest):
+    return call_summarizer("claude", None, claude, model, project, files, digest)
 
 
 def call_kimi(kimi, model, project, files, digest):
@@ -849,6 +1039,9 @@ def parse_summary_output(out: str):
             slugify(slug.group(1) if slug else (title.group(1) if title else "session")), body)
 
 
+parse_claude_output = parse_summary_output
+
+
 def parse_kimi_output(out: str):
     normalized = re.sub(r"(?m)^•\s?", "", out)
     return parse_summary_output(normalized)
@@ -879,14 +1072,14 @@ def cmd_summarize(args) -> None:
     job = Path(args.job)
     try:
         payload = json.loads(job.read_text(encoding="utf-8"))
-        tp = Path(payload.get("transcript_path") or "")
-        if not tp.is_file():
+        tp = Path(payload_transcript_path(payload))
+        if not tp.exists():
             log(f"summarize: transcript missing {tp}")
             return
-        client = args.client or payload.get("client") or "claude"
-        data = parse_transcript(tp, client)
-        sid = payload.get("session_id") or data.get("session_id") or ""
-        existing = threads_by_session(sid, client)
+        agent = payload.get("agent") or args.agent or "claude"
+        data = parse_transcript(tp, agent)
+        sid = payload_session_id(payload) or data.get("session_id") or ""
+        existing = threads_by_session(sid, agent)
         if data["user_turns"] < MIN_USER_TURNS and not data["files"] and not existing:
             log(f"summarize: skipped short session {sid}")
             return
@@ -896,24 +1089,25 @@ def cmd_summarize(args) -> None:
         end = data["end"] or now()
         branch = data["branch"] or (repo_branch(cwd) if cwd else "")
         digest = build_digest(data["turns"])
-        if client == "codex":
+        if agent == "codex":
             result = call_codex(args.codex, args.model, project, data["files"], digest)
-        elif client == "kimi":
+        elif agent == "kimi":
             result = call_kimi(args.kimi, args.model, project, data["files"], digest)
         else:
-            result = call_claude(args.claude, args.model or DEFAULT_MODEL, project, data["files"], digest)
+            result = call_summarizer(args.backend, args.cli, args.claude, args.model or DEFAULT_MODEL,
+                                     project, data["files"], digest)
         logged_by = "auto"
         if result is None:
             result = fallback_summary(data, tp)
             logged_by = "auto-fallback"
         title, _slug, body = result
         title = redact(title)
-        dest = session_thread_path(start, project, client, sid or str(tp))
+        dest = session_thread_path(start, project, agent, sid or str(tp))
         saved, _ = read_note(dest) if dest.exists() else ({}, "")
         meta = {"type": "thread", "project": project, "title": title,
                 "date": dest.parent.name, "start": saved.get("start") or f"{start:%H:%M}", "end": f"{end:%H:%M}",
                 "machine": payload.get("machine") or platform.node(), "repo": remote,
-                "branch": branch or "", "session_id": sid, "client": client, "logged_by": logged_by}
+                "branch": branch or "", "session_id": sid, "agent": agent, "logged_by": logged_by}
         write_note(dest, render_thread(meta, title, redact(body)))
         log(f"summarize: wrote {dest.relative_to(VAULT).as_posix()}")
         for old in existing:                  # checkpoints, and entries from before the session was resumed
@@ -941,7 +1135,7 @@ def cmd_summarize(args) -> None:
 
 def cmd_thread_path(args) -> None:
     project, _ = project_for(args.cwd or os.getcwd())
-    p = session_thread_path(now(), project, args.client, args.session_id or os.environ.get("CODEX_THREAD_ID", ""))
+    p = session_thread_path(now(), project, args.agent, args.session_id or os.environ.get("CODEX_THREAD_ID", ""))
     print(p.as_posix())
 
 
@@ -967,7 +1161,7 @@ def cmd_checkpoint(args) -> None:
     cwd = args.cwd or os.getcwd()
     project, remote = project_for(cwd)
     timestamp = now()
-    dest = session_thread_path(timestamp, project, args.client, sid)
+    dest = session_thread_path(timestamp, project, args.agent, sid)
     body = redact(sys.stdin.read()).strip()
     if not body:
         sys.exit("Pass the Markdown checkpoint body on stdin.")
@@ -976,7 +1170,7 @@ def cmd_checkpoint(args) -> None:
     meta = {"type": "thread", "project": project, "title": title,
             "date": dest.parent.name, "start": saved.get("start") or f"{timestamp:%H:%M}",
             "end": f"{timestamp:%H:%M}", "machine": platform.node(), "repo": remote,
-            "branch": repo_branch(cwd), "session_id": sid, "client": args.client, "logged_by": "checkpoint"}
+            "branch": repo_branch(cwd), "session_id": sid, "agent": args.agent, "logged_by": "checkpoint"}
     write_note(dest, render_thread(meta, title, body))
     print(dest.as_posix())
     if args.publish:
@@ -1252,39 +1446,100 @@ KIT = SYSTEM / "repo-kit"
 KIT_START, KIT_END = "<!-- midgard:start -->", "<!-- midgard:end -->"
 
 
-def install_kit(repo: Path) -> list:
-    """Copy the repo kit into a project repo. Safe to rerun; returns what changed."""
-    changed = []
-    claude_dir = repo / ".claude"
-    claude_dir.mkdir(exist_ok=True)
-    script = claude_dir / "midgard-start.sh"
-    src = "".join(l for l in (KIT / "midgard-start.sh").read_text(encoding="utf-8").splitlines(True)
-                  if not l.startswith("# Copy to"))
-    if not script.exists() or script.read_text(encoding="utf-8") != src:
-        script.write_text(src, encoding="utf-8")
-        changed.append(".claude/midgard-start.sh")
-    script.chmod(0o755)
-    settings_path = claude_dir / "settings.json"
-    settings = json.loads(settings_path.read_text(encoding="utf-8")) if settings_path.exists() else {}
-    ours = json.loads((KIT / "settings-hook.json").read_text(encoding="utf-8"))["hooks"]["SessionStart"][0]
-    groups = [g for g in settings.setdefault("hooks", {}).get("SessionStart", [])
-              if "midgard-start.sh" not in json.dumps(g)]
-    new_groups = groups + [ours]
-    if settings["hooks"].get("SessionStart") != new_groups:
-        settings["hooks"]["SessionStart"] = new_groups
-        settings_path.write_text(json.dumps(settings, indent=2) + "\n", encoding="utf-8")
-        changed.append(".claude/settings.json")
-    block = (KIT / "CLAUDE-block.md").read_text(encoding="utf-8").strip()
-    cm = repo / "CLAUDE.md"
-    text = cm.read_text(encoding="utf-8") if cm.exists() else ""
+def _upsert_marked_block(path: Path, block: str) -> bool:
+    text = path.read_text(encoding="utf-8") if path.exists() else ""
     if KIT_START in text and KIT_END in text:
         pre, rest = text.split(KIT_START, 1)
         new = pre + block + rest.split(KIT_END, 1)[1]
     else:
         new = (text.rstrip() + "\n\n" if text.strip() else "") + block + "\n"
     if new != text:
-        cm.write_text(new, encoding="utf-8")
-        changed.append("CLAUDE.md")
+        path.write_text(new, encoding="utf-8")
+        return True
+    return False
+
+
+def _shares_claude_block(repo: Path) -> bool:
+    """True if AGENTS.md and CLAUDE.md are one file (a symlink) that already holds Claude's block."""
+    claude_md, agents_md = repo / "CLAUDE.md", repo / "AGENTS.md"
+    return (claude_md.exists() and agents_md.exists() and claude_md.samefile(agents_md)
+            and ".claude/midgard-start.sh" in claude_md.read_text(encoding="utf-8"))
+
+
+def _copy_script(src_path: Path, dest_path: Path) -> bool:
+    dest_path.parent.mkdir(parents=True, exist_ok=True)
+    src = "".join(l for l in src_path.read_text(encoding="utf-8").splitlines(True)
+                  if not l.startswith("# Copy to"))
+    changed = not dest_path.exists() or dest_path.read_text(encoding="utf-8") != src
+    if changed:
+        dest_path.write_text(src, encoding="utf-8")
+    dest_path.chmod(0o755)
+    return changed
+
+
+def _parse_kit_agents(raw: str) -> tuple[str, ...]:
+    if raw.strip().lower() == "all":
+        return ("claude", "antigravity", "gemini")
+    valid = {"claude", "antigravity", "gemini"}
+    picked = [a.strip().lower() for a in raw.split(",") if a.strip()]
+    bad = [a for a in picked if a not in valid]
+    if bad:
+        sys.exit(f"Unknown kit agent(s): {', '.join(bad)} (expected: claude, antigravity, gemini, all)")
+    return tuple(dict.fromkeys(picked))
+
+
+def install_kit(repo: Path, agents: tuple[str, ...] = ("claude",)) -> list:
+    """Copy the repo kit for these agents into a project repo. Safe to rerun; returns what changed."""
+    changed = []
+    if "claude" in agents:
+        claude_dir = repo / ".claude"
+        if _copy_script(KIT / "midgard-start.sh", claude_dir / "midgard-start.sh"):
+            changed.append(".claude/midgard-start.sh")
+        settings_path = claude_dir / "settings.json"
+        settings = json.loads(settings_path.read_text(encoding="utf-8")) if settings_path.exists() else {}
+        ours = json.loads((KIT / "settings-hook.json").read_text(encoding="utf-8"))["hooks"]["SessionStart"][0]
+        groups = [g for g in settings.setdefault("hooks", {}).get("SessionStart", [])
+                  if "midgard-start.sh" not in json.dumps(g)]
+        new_groups = groups + [ours]
+        if settings["hooks"].get("SessionStart") != new_groups:
+            settings["hooks"]["SessionStart"] = new_groups
+            settings_path.write_text(json.dumps(settings, indent=2) + "\n", encoding="utf-8")
+            changed.append(".claude/settings.json")
+        block = (KIT / "CLAUDE-block.md").read_text(encoding="utf-8").strip()
+        if _upsert_marked_block(repo / "CLAUDE.md", block):
+            changed.append("CLAUDE.md")
+
+    if "antigravity" in agents or "gemini" in agents:
+        agents_dir = repo / ".agents"
+        if _copy_script(KIT / "agents-start.sh", agents_dir / "midgard-start.sh"):
+            changed.append(".agents/midgard-start.sh")
+        block = (KIT / "AGENTS-block.md").read_text(encoding="utf-8").strip()
+        if not _shares_claude_block(repo) and _upsert_marked_block(repo / "AGENTS.md", block):
+            changed.append("AGENTS.md")
+
+    if "antigravity" in agents:
+        hooks_path = repo / ".agents" / "hooks.json"
+        hooks = json.loads(hooks_path.read_text(encoding="utf-8")) if hooks_path.exists() else {}
+        ours = json.loads((KIT / "antigravity-hooks.json").read_text(encoding="utf-8"))
+        if hooks.get("midgard") != ours["midgard"]:
+            hooks["midgard"] = ours["midgard"]
+            hooks_path.write_text(json.dumps(hooks, indent=2) + "\n", encoding="utf-8")
+            changed.append(".agents/hooks.json")
+
+    if "gemini" in agents:
+        gemini_dir = repo / ".gemini"
+        gemini_dir.mkdir(exist_ok=True)
+        gsettings_path = gemini_dir / "settings.json"
+        gsettings = json.loads(gsettings_path.read_text(encoding="utf-8")) if gsettings_path.exists() else {}
+        ours = json.loads((KIT / "gemini-settings-hook.json").read_text(encoding="utf-8"))["hooks"]["SessionStart"][0]
+        groups = [g for g in gsettings.setdefault("hooks", {}).get("SessionStart", [])
+                  if "midgard-start.sh" not in json.dumps(g)]
+        new_groups = groups + [ours]
+        if gsettings["hooks"].get("SessionStart") != new_groups:
+            gsettings["hooks"]["SessionStart"] = new_groups
+            gsettings_path.write_text(json.dumps(gsettings, indent=2) + "\n", encoding="utf-8")
+            changed.append(".gemini/settings.json")
+
     return changed
 
 
@@ -1292,7 +1547,8 @@ def cmd_install_kit(args) -> None:
     repo = Path(args.repo).expanduser().resolve()
     if not (repo / ".git").exists():
         sys.exit(f"{repo} is not a git repo")
-    changed = install_kit(repo)
+    agents = _parse_kit_agents(args.agents)
+    changed = install_kit(repo, agents=agents)
     print("kit: " + (", ".join(changed) if changed else "already up to date"))
 
 
@@ -1312,39 +1568,41 @@ def cmd_onboard(args) -> None:
           "(or the integration branch its CONTRIBUTING rules name).")
 
 
-REVIEW_TOOLS = "Read,Glob,Grep,Write,Edit,Bash(python3 _system/midgard.py:*),Bash(python _system/midgard.py:*)"
-
-
 def cmd_review(args) -> None:
     prompt = ("You are running the scheduled Midgard memory review. The current folder is the vault root. "
               "Read _system/prompts/weekly-review.md and follow it exactly. Only write files under Reviews/; "
               "the archive command may move old daily notes. Never edit any Memory.md, "
               "Archive/retired-tenets.md or thread file.")
     if args.agent == "kimi":
-        kimi = args.kimi or shutil.which("kimi")
+        name, kimi = "kimi", args.kimi or shutil.which("kimi")
         if not kimi:
             sys.exit("kimi CLI not found; pass --kimi /path/to/kimi")
         cmd = [kimi, "-p", prompt, "--output-format", "text"]
         if args.model:
             cmd += ["--model", args.model]
     else:
-        claude = args.claude or shutil.which("claude")
-        if not claude:
-            sys.exit("claude CLI not found; pass --claude /path/to/claude")
-        cmd = [claude, "-p", prompt, "--model", args.model or DEFAULT_MODEL,
-               "--permission-mode", "acceptEdits", "--allowedTools", REVIEW_TOOLS]
+        name, cli, spec = resolve_backend(args.backend, args.cli, args.claude)
+        if not cli or not spec:
+            sys.exit(f"Review backend {name or args.backend or 'auto'} CLI not found; "
+                     "pass --backend claude|gemini and --cli /path/to/cli (or --claude /path/to/claude)")
+        eff_model = args.model or DEFAULT_MODEL
+        if name != "claude" and eff_model == DEFAULT_MODEL and CONFIG.get("summary_backend", "auto") == "auto":
+            eff_model = spec.get("default_model", "")
+        cmd = _build_backend_cmd(spec, "review", cli, prompt, eff_model)
+        if not cmd:
+            sys.exit(f"Backend {name} does not define a review command")
     env = dict(os.environ)
     env[CHILD_ENV] = "1"
     r = subprocess.run(cmd, cwd=str(VAULT), env=env, capture_output=True, text=True,
                        timeout=1800, encoding="utf-8", **_no_window())
-    log(f"review: exit {r.returncode}: {(r.stdout or r.stderr).strip()[-300:]}")
+    log(f"review ({name}): exit {r.returncode}: {(r.stdout or r.stderr).strip()[-300:]}")
     print((r.stdout or r.stderr).strip())
     if r.returncode != 0:
         sys.exit(r.returncode)
 
 
 def cmd_context(args) -> None:
-    print(build_context(args.cwd or os.getcwd(), "debug", now(), args.client))
+    print(build_context(args.cwd or os.getcwd(), "debug", now(), args.agent))
 
 
 def _utf8_stdio() -> None:
@@ -1362,28 +1620,32 @@ def main() -> None:
     ap.add_argument("--vault", type=Path, help="use another vault for notes and configuration")
     sub = ap.add_subparsers(dest="cmd", required=True)
     p = sub.add_parser("session-start")
-    p.add_argument("--agent", "--client", dest="client", choices=("claude", "codex", "kimi"), default="claude")
+    p.add_argument("--agent", "--client", choices=("auto", "claude", "codex", "gemini", "antigravity", "kimi"), default="auto")
     p = sub.add_parser("session-stop")
-    p.add_argument("--agent", "--client", dest="client", choices=("claude", "kimi"), default="claude")
+    p.add_argument("--agent", "--client", choices=("claude", "kimi"), default="claude")
     p = sub.add_parser("session-end")
-    p.add_argument("--agent", "--client", dest="client", choices=("claude", "codex", "kimi"), default="claude")
+    p.add_argument("--agent", "--client", choices=("auto", "claude", "codex", "gemini", "antigravity", "kimi"), default="auto")
+    p.add_argument("--backend")
+    p.add_argument("--cli")
     p.add_argument("--claude")
     p.add_argument("--codex")
     p.add_argument("--kimi")
     p.add_argument("--model")
     p = sub.add_parser("summarize")
     p.add_argument("job")
-    p.add_argument("--agent", "--client", dest="client", choices=("claude", "codex", "kimi"))
+    p.add_argument("--agent", "--client")
+    p.add_argument("--backend")
+    p.add_argument("--cli")
     p.add_argument("--claude")
     p.add_argument("--codex")
     p.add_argument("--kimi")
     p.add_argument("--model")
     p = sub.add_parser("thread-path")
     p.add_argument("--cwd")
-    p.add_argument("--agent", "--client", dest="client", choices=("claude", "codex", "kimi"), default="claude")
+    p.add_argument("--agent", "--client", default="claude")
     p.add_argument("--session-id")
     p = sub.add_parser("checkpoint")
-    p.add_argument("--agent", "--client", dest="client", choices=("claude", "codex", "kimi"), default="codex")
+    p.add_argument("--agent", "--client", default="codex")
     p.add_argument("--session-id")
     p.add_argument("--cwd")
     p.add_argument("--title", required=True)
@@ -1401,20 +1663,27 @@ def main() -> None:
     p.add_argument("--days", type=int, default=7)
     p = sub.add_parser("context")
     p.add_argument("--cwd")
-    p.add_argument("--agent", "--client", dest="client", choices=("claude", "codex", "kimi"), default="claude")
+    p.add_argument("--agent", "--client", default="claude")
     p = sub.add_parser("publish")
     p.add_argument("file")
     sub.add_parser("git-sync")
     p = sub.add_parser("review")
-    p.add_argument("--agent", choices=("claude", "kimi"), default="claude")
+    p.add_argument("--agent", choices=("claude", "kimi"), default="claude",
+                   help="kimi: review with Kimi Code instead of the configured backend")
+    p.add_argument("--backend")
+    p.add_argument("--cli")
     p.add_argument("--claude")
     p.add_argument("--kimi")
     p.add_argument("--model")
     p = sub.add_parser("install-kit")
     p.add_argument("--repo", default=".")
+    p.add_argument("--agents", default="claude",
+                   help="comma-separated: claude,antigravity,gemini,all (default: claude)")
     p = sub.add_parser("onboard")
     p.add_argument("project")
     p.add_argument("--repo", default=".")
+    p.add_argument("--agents", default="claude",
+                   help="comma-separated: claude,antigravity,gemini,all (default: claude)")
     args = ap.parse_args()
     if args.vault:
         configure_vault(args.vault.expanduser().resolve())
@@ -1428,7 +1697,7 @@ def main() -> None:
     if args.cmd in ("session-start", "session-stop", "session-end"):
         try:
             handlers[args.cmd](args)
-        except Exception as exc:          # a hook must never break the host agent
+        except Exception as exc:          # a hook must never break the agent
             log(f"{args.cmd}: error {exc!r}")
         return
     handlers[args.cmd](args)

@@ -2,6 +2,7 @@
   "owner_name": "",
   "memory_repo": "",
   "timezone": "",
+  "summary_backend": "auto",
   "summary_model": "sonnet",
   "global_cap": 200,
   "project_cap": 150,

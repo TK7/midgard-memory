@@ -18,7 +18,7 @@ Midgard is long-term memory for Claude Code, Codex and Kimi Code. It's an Obsidi
 | `Projects/<name>/Memory.md` | Purpose, tenets, architecture snapshot, links, glossary. Cap 150 lines (`project_cap`). |
 | `Daily/YYYY-MM-DD.md` | The day's handwritten note with an embed for the generated index. |
 | `Daily/_indexes/YYYY-MM-DD.md` | One generated thread list per day. |
-| `Daily/YYYY-MM-DD/<project>-<client>-<session>.md` | One file per session, updated by its checkpoints and summary. |
+| `Daily/YYYY-MM-DD/<project>-<agent>-<session>.md` | One file per session, updated by its checkpoints and summary. |
 | `Reviews/` | Weekly (`YYYY-Www`) and quarterly (`YYYY-Qn`) proposals with checkboxes. |
 | `Archive/` | Daily notes older than 90 days, and `retired-tenets.md`. |
 | `_system/` | This spec, `config.json`, `midgard.py`, `install.py`, templates, prompts, Claude commands, Kimi skills, repo kit. |

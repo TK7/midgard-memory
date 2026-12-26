@@ -20,7 +20,7 @@ An agent that writes its own long-term memory accumulates noise: one-off facts, 
 
 ## One file per session
 
-Each Claude Code or Codex session writes its own file. Its name includes the client and a stable tag derived from the session ID. A later checkpoint or final summary can update the same file. A separate generated index for each day lists the thread files. With several computers, one can be designated to maintain it. The daily note embeds that index alongside handwritten notes.
+Each Claude Code or Codex session writes its own file. Its name includes the agent and a stable tag derived from the session ID. A later checkpoint or final summary can update the same file. A separate generated index for each day lists the thread files. With several computers, one can be designated to maintain it. The daily note embeds that index alongside handwritten notes.
 
 ## Global vs project, with explicit overrides
 
