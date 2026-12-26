@@ -1,6 +1,9 @@
 import json
 import os
+from types import SimpleNamespace
 from unittest import mock
+
+import pytest
 
 from test_midgard import load_module
 
@@ -114,3 +117,86 @@ def test_kimi_latest_stretch_omits_old_work(env):
     assert data["user_turns"] == 2 and data["first_user"] == "new work"
     assert data["start"].timestamp() * 1000 == new
     assert "new work" in digest and "old work" not in digest
+
+
+@pytest.mark.skipif(os.name == "nt", reason="shell stub for the kimi CLI")
+def test_summary_from_kimi_cli(env):
+    env.init()
+    stub = env.tmp / "kimi"
+    stub.write_text("#!/bin/sh\ncat >/dev/null\nprintf '• TITLE: Login fix\\nSLUG: login fix\\n---BODY---\\n"
+                    "## Goal\\nFix login.\\n\\n## Decisions\\n- Use PKCE\\n'\n")
+    stub.chmod(0o755)
+    wire = env.kimi_wire("k4", [
+        {"type": "turn.prompt", "time": 1772431200000, "input": "fix login", "origin": {"kind": "user"}},
+        {"type": "turn.prompt", "time": 1772431201000, "input": "thanks", "origin": {"kind": "user"}},
+    ])
+    job = env.tmp / "job.json"
+    job.write_text(json.dumps({"session_id": "k4", "cwd": str(env.tmp),
+                               "transcript_path": str(wire), "agent": "kimi"}))
+    env.midgard("summarize", str(job), "--agent", "kimi", "--kimi", str(stub))
+    [entry] = list((env.vault / "Daily").glob("*/*-general-login-fix.md"))
+    assert 'logged_by: "auto"' in entry.read_text() and "Use PKCE" in entry.read_text()
+
+
+def test_kimi_output_parser(env):
+    m = load_module(env)
+    result = m.parse_kimi_output("• TITLE: A b\nSLUG: x y\n---BODY---\n## Goal\ng\n")
+    assert result == ("A b", "x-y", "### Goal\ng")
+
+
+def test_call_kimi_uses_stdin_and_only_explicit_model(env, monkeypatch):
+    env.init()
+    m = load_module(env)
+    calls = []
+
+    def fake_run(cmd, **kwargs):
+        calls.append((cmd, kwargs))
+        return SimpleNamespace(returncode=0, stdout="TITLE: T\nSLUG: s\n---BODY---\n## Goal\ng\n", stderr="")
+
+    monkeypatch.setattr(m.subprocess, "run", fake_run)
+    for model in ("", "kimi-test-model"):
+        result = m.call_kimi("kimi-bin", model, "project", ["a.py"], "digest")
+        assert result == ("T", "s", "### Goal\ng")
+    first, second = calls
+    assert first[0][:5] == ["kimi-bin", "-p", "--stdin", "--output-format", "text"]
+    assert "--model" not in first[0] and "sonnet" not in first[0]
+    assert second[0][-2:] == ["--model", "kimi-test-model"]
+    assert first[1]["input"].endswith("Transcript digest:\ndigest")
+    assert first[1]["env"][m.CHILD_ENV] == "1"
+
+
+def test_kimi_review_uses_kimi_flags_only(env, monkeypatch):
+    env.init()
+    m = load_module(env)
+    calls = []
+
+    def fake_run(cmd, **kwargs):
+        calls.append((cmd, kwargs))
+        return SimpleNamespace(returncode=0, stdout="reviewed", stderr="")
+
+    monkeypatch.setattr(m.subprocess, "run", fake_run)
+    m.cmd_review(SimpleNamespace(agent="kimi", kimi="kimi-bin", claude=None, model=""))
+    m.cmd_review(SimpleNamespace(agent="kimi", kimi="kimi-bin", claude=None, model="kimi-test-model"))
+    assert calls[0][0][:2] == ["kimi-bin", "-p"]
+    assert calls[0][0][-2:] == ["--output-format", "text"]
+    assert "--model" not in calls[0][0]
+    assert calls[1][0][-2:] == ["--model", "kimi-test-model"]
+    for cmd, kwargs in calls:
+        assert "--permission-mode" not in cmd and "--allowedTools" not in cmd
+        assert kwargs["cwd"] == str(m.VAULT) and kwargs["env"][m.CHILD_ENV] == "1"
+
+
+def test_kimi_session_end_discovers_and_summarizes(env):
+    env.init()
+    wire = env.kimi_wire("k5", [
+        {"type": "turn.prompt", "time": 1772431200000, "input": "fix login", "origin": {"kind": "user"}},
+        {"type": "turn.prompt", "time": 1772431201000, "input": "thanks", "origin": {"kind": "user"}},
+    ])
+    env.midgard("session-end", "--agent", "kimi", "--kimi", str(env.tmp / "none"),
+                stdin=json.dumps({"session_id": "k5", "cwd": str(env.tmp)}),
+                env={"KIMI_CODE_HOME": str(env.home / ".kimi-code")})
+    [entry] = env.wait_for("*/*-general-fix-login.md")
+    assert 'logged_by: "auto-fallback"' in entry.read_text()
+    log = (env.home / ".midgard" / "midgard.log").read_text()
+    assert "summarize: kimi " in log
+    assert "summarize: claude " not in log

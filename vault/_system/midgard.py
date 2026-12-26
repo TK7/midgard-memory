@@ -667,6 +667,31 @@ def call_claude(claude, model, project, files, digest):
     return parse_claude_output(r.stdout)
 
 
+def call_kimi(kimi, model, project, files, digest):
+    kimi = kimi or shutil.which("kimi")
+    if not kimi:
+        log("summarize: kimi CLI not found")
+        return None
+    instructions = (SYSTEM / "prompts" / "summarize.md").read_text(encoding="utf-8") \
+        .replace("{project}", project).replace("{files}", ", ".join(files) or "none")
+    cmd = [kimi, "-p", "--stdin", "--output-format", "text"]
+    if model:
+        cmd += ["--model", model]
+    env = dict(os.environ)
+    env[CHILD_ENV] = "1"
+    try:
+        r = subprocess.run(cmd, input=instructions + "\n\nTranscript digest:\n" + digest,
+                           capture_output=True, text=True, timeout=300, cwd=tempfile.gettempdir(),
+                           env=env, encoding="utf-8", **_no_window())
+    except Exception as exc:
+        log(f"summarize: kimi call failed: {exc}")
+        return None
+    if r.returncode != 0:
+        log(f"summarize: kimi exit {r.returncode}: {r.stderr.strip()[:300]}")
+        return None
+    return parse_kimi_output(r.stdout)
+
+
 def parse_claude_output(out: str):
     title = re.search(r"^TITLE:\s*(.+)$", out, re.M)
     slug = re.search(r"^SLUG:\s*(.+)$", out, re.M)
@@ -680,6 +705,11 @@ def parse_claude_output(out: str):
     body = re.sub(r"^##\s+", "### ", body, flags=re.M)
     return (title.group(1).strip() if title else "Session",
             slugify(slug.group(1) if slug else (title.group(1) if title else "session")), body)
+
+
+def parse_kimi_output(out: str):
+    normalized = re.sub(r"(?m)^•\s?", "", out)
+    return parse_claude_output(normalized)
 
 
 def fallback_summary(data, transcript_path):
@@ -722,8 +752,12 @@ def cmd_summarize(args) -> None:
         start = data["start"] or now()
         end = data["end"] or now()
         branch = data["branch"] or (repo_branch(cwd) if cwd else "")
-        result = call_claude(args.claude, args.model, project, data["files"],
-                             build_digest(data["turns"]))
+        agent = args.agent or payload.get("agent") or "claude"
+        digest = build_digest(data["turns"])
+        if agent == "kimi":
+            result = call_kimi(args.kimi, args.model, project, data["files"], digest)
+        else:
+            result = call_claude(args.claude, args.model or DEFAULT_MODEL, project, data["files"], digest)
         logged_by = "auto"
         if result is None:
             result = fallback_summary(data, tp)
@@ -1012,15 +1046,23 @@ REVIEW_TOOLS = "Read,Glob,Grep,Write,Edit,Bash(python3 _system/midgard.py:*),Bas
 
 
 def cmd_review(args) -> None:
-    claude = args.claude or shutil.which("claude")
-    if not claude:
-        sys.exit("claude CLI not found; pass --claude /path/to/claude")
     prompt = ("You are running the scheduled Midgard memory review. The current folder is the vault root. "
               "Read _system/prompts/weekly-review.md and follow it exactly. Only write files under Reviews/; "
               "the archive command may move old daily notes. Never edit any Memory.md, "
               "Archive/retired-tenets.md or thread file.")
-    cmd = [claude, "-p", prompt, "--model", args.model, "--permission-mode", "acceptEdits",
-           "--allowedTools", REVIEW_TOOLS]
+    if args.agent == "kimi":
+        kimi = args.kimi or shutil.which("kimi")
+        if not kimi:
+            sys.exit("kimi CLI not found; pass --kimi /path/to/kimi")
+        cmd = [kimi, "-p", prompt, "--output-format", "text"]
+        if args.model:
+            cmd += ["--model", args.model]
+    else:
+        claude = args.claude or shutil.which("claude")
+        if not claude:
+            sys.exit("claude CLI not found; pass --claude /path/to/claude")
+        cmd = [claude, "-p", prompt, "--model", args.model or DEFAULT_MODEL,
+               "--permission-mode", "acceptEdits", "--allowedTools", REVIEW_TOOLS]
     env = dict(os.environ)
     env[CHILD_ENV] = "1"
     r = subprocess.run(cmd, cwd=str(VAULT), env=env, capture_output=True, text=True,
@@ -1062,7 +1104,7 @@ def main() -> None:
     p.add_argument("--agent", choices=("claude", "kimi"))
     p.add_argument("--claude")
     p.add_argument("--kimi")
-    p.add_argument("--model", default=DEFAULT_MODEL)
+    p.add_argument("--model")
     p = sub.add_parser("thread-path")
     p.add_argument("--cwd")
     p = sub.add_parser("daily")
@@ -1080,8 +1122,10 @@ def main() -> None:
     p.add_argument("file")
     sub.add_parser("git-sync")
     p = sub.add_parser("review")
+    p.add_argument("--agent", choices=("claude", "kimi"), default="claude")
     p.add_argument("--claude")
-    p.add_argument("--model", default=DEFAULT_MODEL)
+    p.add_argument("--kimi")
+    p.add_argument("--model")
     p = sub.add_parser("install-kit")
     p.add_argument("--repo", default=".")
     p = sub.add_parser("onboard")
