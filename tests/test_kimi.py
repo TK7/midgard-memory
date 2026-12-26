@@ -1,3 +1,10 @@
+import json
+import os
+from unittest import mock
+
+from test_midgard import load_module
+
+
 def test_kimi_install_merges_config_and_uninstalls(env):
     env.init()
     kd = env.home / ".kimi-code"
@@ -27,3 +34,35 @@ def test_kimi_install_does_not_touch_claude(env):
     env.init()
     env.kimi()
     assert not (env.home / ".claude" / "CLAUDE.md").exists()
+
+
+def test_kimi_start_includes_global_memory_and_stop_saves_path(env):
+    env.init()
+    r = env.midgard("session-start", "--agent", "kimi",
+                    stdin=json.dumps({"session_id": "k1", "cwd": str(env.tmp)}))
+    ctx = json.loads(r.stdout)["hookSpecificOutput"]["additionalContext"]
+    assert "Global memory (Memory.md)" in ctx
+    wire = env.kimi_wire("k1", [])
+    env.midgard("session-stop", "--agent", "kimi", stdin=json.dumps({
+        "session_id": "k1", "agent_id": "main", "cwd": str(env.tmp), "transcript_path": str(wire)}))
+    cached = env.home / ".midgard" / "kimi-sessions" / "k1.json"
+    assert json.loads(cached.read_text())["transcript_path"] == str(wire)
+
+
+def test_kimi_stop_ignores_subagents_and_child_sessions(env):
+    env.init()
+    wire = env.kimi_wire("k2", [])
+    payload = json.dumps({"session_id": "k2", "agent_id": "agent-0", "transcript_path": str(wire)})
+    env.midgard("session-stop", "--agent", "kimi", stdin=payload)
+    env.midgard("session-stop", "--agent", "kimi", stdin=payload.replace("agent-0", "main"),
+                env={"MIDGARD_CHILD": "1"})
+    assert not (env.home / ".midgard" / "kimi-sessions" / "k2.json").exists()
+
+
+def test_kimi_end_discovers_official_wire_layout(env):
+    env.init()
+    wire = env.kimi_wire("k3", [])
+    m = load_module(env)
+    m.STATE_DIR = env.home / ".midgard"
+    with mock.patch.dict(os.environ, {"KIMI_CODE_HOME": str(env.home / ".kimi-code")}):
+        assert m.kimi_transcript({"session_id": "k3"}) == wire

@@ -294,7 +294,7 @@ def rebuild_daily(date: str) -> Path:
 
 # ---------------------------------------------------------------- hooks
 
-def build_context(cwd, sid: str, start: dt.datetime) -> str:
+def build_context(cwd, sid: str, start: dt.datetime, agent: str = "claude") -> str:
     project, remote = project_for(cwd)
     tpath = thread_path(start, project, (sid or "manual")[:8])
     parts = [
@@ -310,7 +310,7 @@ def build_context(cwd, sid: str, start: dt.datetime) -> str:
          "A summary of this session is written to that thread log automatically when the session ends."),
         f"Memory.md files change only through {OWNER}'s reviews; durable rules go under Tenet candidates in the thread log.",
     ]
-    if IS_CLOUD and GLOBAL_MEMORY.exists():
+    if (IS_CLOUD or agent == "kimi") and GLOBAL_MEMORY.exists():
         parts.append(f"\n## Global memory (Memory.md)\n{strip_frontmatter(GLOBAL_MEMORY)}")
     pm = PROJECTS / project / "Memory.md"
     if pm.exists():
@@ -329,13 +329,48 @@ def build_context(cwd, sid: str, start: dt.datetime) -> str:
     return ctx
 
 
-def cmd_session_start(_args) -> None:
+def cmd_session_start(args) -> None:
     if os.environ.get(CHILD_ENV):
         return
     payload = read_hook_input()
-    ctx = build_context(payload.get("cwd") or os.getcwd(), payload.get("session_id", ""), now())
+    ctx = build_context(payload.get("cwd") or os.getcwd(), payload.get("session_id", ""), now(), args.agent)
     print(json.dumps({"hookSpecificOutput": {"hookEventName": "SessionStart",
                                              "additionalContext": ctx}}))
+
+
+def kimi_cache_path(sid: str) -> Path:
+    safe = re.sub(r"[^A-Za-z0-9_.-]", "_", sid or "unknown")
+    return STATE_DIR / "kimi-sessions" / f"{safe}.json"
+
+
+def cmd_session_stop(args) -> None:
+    if os.environ.get(CHILD_ENV):
+        return
+    payload = read_hook_input()
+    if payload.get("agent_id", "main") != "main" or not payload.get("transcript_path"):
+        return
+    path = kimi_cache_path(payload.get("session_id", ""))
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"session_id": payload.get("session_id", ""),
+                                "cwd": payload.get("cwd") or os.getcwd(),
+                                "transcript_path": payload["transcript_path"]}), encoding="utf-8")
+
+
+def kimi_transcript(payload: dict) -> Path | None:
+    candidates = [payload.get("transcript_path", "")]
+    cached = kimi_cache_path(payload.get("session_id", ""))
+    if cached.exists():
+        try:
+            saved = json.loads(cached.read_text(encoding="utf-8"))
+            payload["cwd"] = payload.get("cwd") or saved.get("cwd")
+            candidates.append(saved.get("transcript_path", ""))
+        except Exception:
+            pass
+    home = Path(os.environ.get("KIMI_CODE_HOME") or (Path.home() / ".kimi-code"))
+    sid = payload.get("session_id", "")
+    if sid:
+        candidates.extend(str(p) for p in home.glob(f"sessions/*/{sid}/agents/main/wire.jsonl"))
+    return next((Path(p) for p in candidates if p and Path(p).is_file()), None)
 
 
 def spawn_detached(cmd) -> None:
@@ -358,7 +393,13 @@ def cmd_session_end(args) -> None:
     if os.environ.get(CHILD_ENV):
         return
     payload = read_hook_input()
-    if not payload.get("transcript_path"):
+    if args.agent == "kimi":
+        transcript = kimi_transcript(payload)
+        if transcript is None:
+            return
+        payload["transcript_path"] = str(transcript)
+        payload["agent"] = "kimi"
+    elif not payload.get("transcript_path"):
         return
     queue = STATE_DIR / "queue"
     queue.mkdir(parents=True, exist_ok=True)
@@ -366,10 +407,16 @@ def cmd_session_end(args) -> None:
     payload["machine"] = platform.node()
     job = queue / f"{payload.get('session_id') or now().strftime('%Y%m%d%H%M%S')}.json"
     job.write_text(json.dumps(payload), encoding="utf-8")
-    cmd = [sys.executable, str(Path(__file__).resolve()), "summarize", str(job),
-           "--model", args.model or DEFAULT_MODEL]
-    if args.claude:
-        cmd += ["--claude", args.claude]
+    cmd = [sys.executable, str(Path(__file__).resolve()), "summarize", str(job), "--agent", args.agent]
+    if args.agent == "kimi":
+        if args.kimi:
+            cmd += ["--kimi", args.kimi]
+        if args.model:
+            cmd += ["--model", args.model]
+    else:
+        cmd += ["--model", args.model or DEFAULT_MODEL]
+        if args.claude:
+            cmd += ["--claude", args.claude]
     spawn_detached(cmd)
 
 
@@ -876,13 +923,20 @@ def main() -> None:
     _utf8_stdio()
     ap = argparse.ArgumentParser(prog="midgard")
     sub = ap.add_subparsers(dest="cmd", required=True)
-    sub.add_parser("session-start")
+    p = sub.add_parser("session-start")
+    p.add_argument("--agent", choices=("claude", "kimi"), default="claude")
+    p = sub.add_parser("session-stop")
+    p.add_argument("--agent", choices=("claude", "kimi"), default="claude")
     p = sub.add_parser("session-end")
+    p.add_argument("--agent", choices=("claude", "kimi"), default="claude")
     p.add_argument("--claude")
-    p.add_argument("--model", default=DEFAULT_MODEL)
+    p.add_argument("--kimi")
+    p.add_argument("--model")
     p = sub.add_parser("summarize")
     p.add_argument("job")
+    p.add_argument("--agent", choices=("claude", "kimi"))
     p.add_argument("--claude")
+    p.add_argument("--kimi")
     p.add_argument("--model", default=DEFAULT_MODEL)
     p = sub.add_parser("thread-path")
     p.add_argument("--cwd")
@@ -909,16 +963,17 @@ def main() -> None:
     p.add_argument("project")
     p.add_argument("--repo", default=".")
     args = ap.parse_args()
-    handlers = {"session-start": cmd_session_start, "session-end": cmd_session_end,
-                "summarize": cmd_summarize, "thread-path": cmd_thread_path, "daily": cmd_daily,
+    handlers = {"session-start": cmd_session_start, "session-stop": cmd_session_stop,
+                "session-end": cmd_session_end, "summarize": cmd_summarize,
+                "thread-path": cmd_thread_path, "daily": cmd_daily,
                 "register": cmd_register, "archive": cmd_archive,
                 "review-data": cmd_review_data, "context": cmd_context,
                 "publish": cmd_publish, "git-sync": cmd_git_sync,
                 "install-kit": cmd_install_kit, "onboard": cmd_onboard, "review": cmd_review}
-    if args.cmd in ("session-start", "session-end"):
+    if args.cmd in ("session-start", "session-stop", "session-end"):
         try:
             handlers[args.cmd](args)
-        except Exception as exc:          # a hook must never break Claude Code
+        except Exception as exc:          # a hook must never break the host agent
             log(f"{args.cmd}: error {exc!r}")
         return
     handlers[args.cmd](args)

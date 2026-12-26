@@ -86,6 +86,14 @@ class Env:
         p.write_text("\n".join(json.dumps(e) for e in entries))
         return p
 
+    def kimi_wire(self, session_id, records) -> Path:
+        p = (self.home / ".kimi-code" / "sessions" / "wd_test" / session_id /
+             "agents" / "main" / "wire.jsonl")
+        p.parent.mkdir(parents=True, exist_ok=True)
+        entries = [{"type": "metadata", "protocol_version": "1.5", "created_at": 1760000000000}, *records]
+        p.write_text("\n".join(json.dumps(e) for e in entries), encoding="utf-8")
+        return p
+
     def wait_for(self, pattern: str, timeout=20):
         deadline = time.time() + timeout
         while time.time() < deadline:
@@ -114,3 +122,8 @@ def edit(path, ts):
     return {"type": "assistant", "timestamp": ts,
             "message": {"role": "assistant", "content": [{"type": "tool_use", "name": "Edit",
                                                           "input": {"file_path": path}}]}}
+
+
+def kimi_prompt(text, ts):
+    return {"type": "turn.prompt", "time": ts,
+            "input": [{"type": "text", "text": text}], "origin": {"kind": "user"}}
