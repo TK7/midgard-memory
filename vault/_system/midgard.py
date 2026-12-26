@@ -20,7 +20,7 @@ Subcommands
   context [--cwd DIR]    print the session-start context (debugging)
   publish FILE           cloud sessions: commit and push a thread file to GitHub
   git-sync               scheduled every 5 min on the sync computer: sync the vault with GitHub
-  install-kit --repo DIR add the multi-agent Midgard repo kit to a project repo (idempotent)
+  install-kit --repo DIR add the Midgard repo kit to a project repo (idempotent; --agents adds more than Claude)
   onboard PROJECT --repo DIR   register + publish + install-kit, in one step
 """
 from __future__ import annotations
@@ -574,7 +574,7 @@ def _parse_lines(path: Path, out: dict, raw: list) -> None:
         except json.JSONDecodeError:
             pass
     last_ts = None
-    for line in text.splitlines():
+    for line in text.split("\n"):      # not splitlines(): JSON strings may hold U+2028 and friends
         try:
             e = json.loads(line)
         except Exception:
@@ -1049,6 +1049,13 @@ def _upsert_marked_block(path: Path, block: str) -> bool:
     return False
 
 
+def _shares_claude_block(repo: Path) -> bool:
+    """True if AGENTS.md and CLAUDE.md are one file (a symlink) that already holds Claude's block."""
+    claude_md, agents_md = repo / "CLAUDE.md", repo / "AGENTS.md"
+    return (claude_md.exists() and agents_md.exists() and claude_md.samefile(agents_md)
+            and ".claude/midgard-start.sh" in claude_md.read_text(encoding="utf-8"))
+
+
 def _copy_script(src_path: Path, dest_path: Path) -> bool:
     dest_path.parent.mkdir(parents=True, exist_ok=True)
     src = "".join(l for l in src_path.read_text(encoding="utf-8").splitlines(True)
@@ -1060,8 +1067,8 @@ def _copy_script(src_path: Path, dest_path: Path) -> bool:
     return changed
 
 
-def _parse_kit_agents(raw: str | None) -> tuple[str, ...]:
-    if not raw or raw.strip().lower() == "all":
+def _parse_kit_agents(raw: str) -> tuple[str, ...]:
+    if raw.strip().lower() == "all":
         return ("claude", "antigravity", "gemini")
     valid = {"claude", "antigravity", "gemini"}
     picked = [a.strip().lower() for a in raw.split(",") if a.strip()]
@@ -1071,8 +1078,8 @@ def _parse_kit_agents(raw: str | None) -> tuple[str, ...]:
     return tuple(dict.fromkeys(picked))
 
 
-def install_kit(repo: Path, agents: tuple[str, ...] = ("claude", "antigravity", "gemini")) -> list:
-    """Copy the multi-agent repo kit into a project repo. Safe to rerun; returns what changed."""
+def install_kit(repo: Path, agents: tuple[str, ...] = ("claude",)) -> list:
+    """Copy the repo kit for these agents into a project repo. Safe to rerun; returns what changed."""
     changed = []
     if "claude" in agents:
         claude_dir = repo / ".claude"
@@ -1097,7 +1104,7 @@ def install_kit(repo: Path, agents: tuple[str, ...] = ("claude", "antigravity", 
         if _copy_script(KIT / "agents-start.sh", agents_dir / "midgard-start.sh"):
             changed.append(".agents/midgard-start.sh")
         block = (KIT / "AGENTS-block.md").read_text(encoding="utf-8").strip()
-        if _upsert_marked_block(repo / "AGENTS.md", block):
+        if not _shares_claude_block(repo) and _upsert_marked_block(repo / "AGENTS.md", block):
             changed.append("AGENTS.md")
 
     if "antigravity" in agents:
@@ -1130,7 +1137,7 @@ def cmd_install_kit(args) -> None:
     repo = Path(args.repo).expanduser().resolve()
     if not (repo / ".git").exists():
         sys.exit(f"{repo} is not a git repo")
-    agents = _parse_kit_agents(getattr(args, "agents", None))
+    agents = _parse_kit_agents(args.agents)
     changed = install_kit(repo, agents=agents)
     print("kit: " + (", ".join(changed) if changed else "already up to date"))
 
@@ -1234,11 +1241,13 @@ def main() -> None:
     p.add_argument("--model", default=DEFAULT_MODEL)
     p = sub.add_parser("install-kit")
     p.add_argument("--repo", default=".")
-    p.add_argument("--agents", default="all", help="comma-separated: claude,antigravity,gemini,all")
+    p.add_argument("--agents", default="claude",
+                   help="comma-separated: claude,antigravity,gemini,all (default: claude)")
     p = sub.add_parser("onboard")
     p.add_argument("project")
     p.add_argument("--repo", default=".")
-    p.add_argument("--agents", default="all", help="comma-separated: claude,antigravity,gemini,all")
+    p.add_argument("--agents", default="claude",
+                   help="comma-separated: claude,antigravity,gemini,all (default: claude)")
     args = ap.parse_args()
     handlers = {"session-start": cmd_session_start, "session-end": cmd_session_end,
                 "summarize": cmd_summarize, "thread-path": cmd_thread_path, "daily": cmd_daily,

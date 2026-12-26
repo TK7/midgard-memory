@@ -24,4 +24,4 @@ The vault is on your computers, plus the private GitHub repo if you use the GitH
 ## Removing things
 
 - Delete a thread file to remove an entry. If the vault uses git, the old version stays in history. Rewrite history or recreate the repo if that matters.
-- `install.py --uninstall` removes the hooks, commands and scheduled jobs from a computer. It never touches the vault.
+- `install.py --uninstall` removes Claude Code's hooks and commands and the scheduled jobs from a computer; `--target all --uninstall` removes every agent's. It never touches the vault.

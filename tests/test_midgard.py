@@ -432,12 +432,12 @@ def test_multi_agent_repo_kit_attached_vault(env):
     env.init(repo="alex/midgard")
     repo = env.make_repo("app", "https://github.com/alex/app.git")
     env.register("github.com/alex/app", "app")
-    env.midgard("install-kit", "--repo", str(repo))
+    env.midgard("install-kit", "--repo", str(repo), "--agents", "all")
     assert (repo / ".agents" / "midgard-start.sh").exists()
     assert (repo / ".agents" / "hooks.json").exists()
     assert (repo / "AGENTS.md").exists()
     assert (repo / ".gemini" / "settings.json").exists()
-    assert "already up to date" in env.midgard("install-kit", "--repo", str(repo)).stdout
+    assert "already up to date" in env.midgard("install-kit", "--repo", str(repo), "--agents", "all").stdout
 
     # Simulate attached vault at $HOME/alex/midgard (Antigravity project resource workflow)
     attached = env.home / "alex" / "midgard"
@@ -486,3 +486,48 @@ def test_thread_path_unique_and_daily_lock_safe(env):
     assert "![[Daily/2026-03-06/1000-app-claude]]" in note
     assert "![[Daily/2026-03-06/1000-app-antigravity]]" in note
     assert not lock.exists()
+
+
+def test_repo_kit_adds_only_claude_files_by_default(env):
+    env.init()
+    repo = env.make_repo("app", "https://github.com/alex/app.git")
+    env.midgard("onboard", "app", "--repo", str(repo))
+    assert sorted(p.name for p in repo.iterdir()) == [".claude", ".git", "CLAUDE.md"]
+
+
+@pytest.mark.skipif(not POSIX, reason="creating symlinks on Windows needs extra rights")
+@pytest.mark.parametrize("link,target", [("CLAUDE.md", "AGENTS.md"), ("AGENTS.md", "CLAUDE.md")])
+def test_repo_kit_keeps_claude_block_when_claude_and_agents_md_are_one_file(env, link, target):
+    env.init()
+    repo = env.make_repo("app", "https://github.com/alex/app.git")
+    (repo / target).write_text("# App\nUse pnpm.\n")
+    (repo / link).symlink_to(target)
+    kit = ("install-kit", "--repo", str(repo), "--agents")
+    env.midgard(*kit, "claude")
+    first = (repo / "CLAUDE.md").read_text()
+    assert first.startswith("# App") and ".claude/midgard-start.sh" in first
+    for agents in ("all", "antigravity", "all"):
+        env.midgard(*kit, agents)
+        assert (repo / "CLAUDE.md").read_text() == first
+    assert "already up to date" in env.midgard(*kit, "all").stdout
+    assert (repo / link).is_symlink()
+
+
+def test_transcript_line_with_unicode_separators_is_kept(env):
+    m = load_module(env)
+    t = env.tmp / "separators.jsonl"
+    entries = [user("one\u2028two\x85three", "2026-03-02T14:00:00Z"), user("next", "2026-03-02T14:05:00Z")]
+    t.write_text("\n".join(json.dumps(e, ensure_ascii=False) for e in entries), encoding="utf-8")
+    assert m.parse_transcript(t)["user_turns"] == 2
+
+
+@pytest.mark.parametrize("target,removed", [
+    ("gemini", []), ("antigravity", []), ("gemini,antigravity", []),
+    ("claude", ["git-sync", "review"]), ("all", ["git-sync", "review"]),
+])
+def test_uninstalling_one_agent_keeps_shared_jobs(env, target, removed):
+    env.init()
+    out = subprocess.run([sys.executable, str(env.vault / "_system" / "install.py"), "--target", target,
+                          "--uninstall", "--dry-run"], env=env.env, capture_output=True, text=True,
+                         encoding="utf-8", check=True, stdin=subprocess.DEVNULL).stdout
+    assert [name for name in ("git-sync", "review") if f"would remove {name} (" in out] == removed

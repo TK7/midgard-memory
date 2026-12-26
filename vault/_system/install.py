@@ -10,7 +10,7 @@
     python3 install.py --git-only       the vault is itself a git clone: sync it every 5 minutes
     python3 install.py --reviews        run the weekly review on a schedule via configured backend
     python3 install.py --dry-run        show what would change
-    python3 install.py --uninstall      remove everything this script added on this computer
+    python3 install.py --uninstall      remove Claude's wiring and the scheduled jobs (--target all: every agent)
 
 On Windows use `python` instead of `python3`.
 
@@ -676,7 +676,8 @@ def main() -> None:
     sched = not args.no_schedule
     if args.uninstall:
         if sched:
-            for name in ("git-sync", "review"):
+            # These jobs serve the shared vault, so removing only another agent leaves them running.
+            for name in ("git-sync", "review") if "claude" in targets else ():
                 schedule(name, [], every_minutes=5, dry=args.dry_run, remove=True)
         print(f"Done. Midgard is unhooked from {', '.join(targets)} on this computer; the vault is untouched.")
         return

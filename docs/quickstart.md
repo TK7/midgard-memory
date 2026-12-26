@@ -40,7 +40,7 @@ It changes three things under `~/.claude`, backing each file up first:
 | `settings.json` | A SessionStart hook (loads project memory) and a SessionEnd hook (writes the session entry) |
 | `commands/` | `/log`, `/promote`, `/register-project` |
 
-Repeat this step on every computer that uses Claude Code. Rerun it after updating Midgard. `--dry-run` shows what would change, and `--uninstall` removes everything it added.
+Repeat this step on every computer that uses Claude Code. Rerun it after updating Midgard. `--dry-run` shows what would change, and `--uninstall` removes everything it added for Claude Code, plus the scheduled jobs. For other agents, use `--target gemini,antigravity --uninstall`, which leaves the scheduled jobs running, or `--target all --uninstall` to remove everything.
 
 ## 4. Register a project
 
