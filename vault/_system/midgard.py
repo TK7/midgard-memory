@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Midgard: long-term memory for coding agents (Claude Code, Gemini CLI, Antigravity, ...),
+"""Midgard: long-term memory for coding agents (Claude Code, Gemini CLI, Antigravity, Kimi Code, ...),
 kept in an Obsidian vault.
 
 Lives in <vault>/_system/ and travels with the vault. Settings come from
@@ -9,6 +9,7 @@ error is written to ~/.midgard/midgard.log and the hook exits 0.
 
 Subcommands
   session-start          SessionStart hook (reads hook JSON on stdin; auto-detects agent)
+  session-stop           Kimi Stop hook; caches the main agent transcript path
   session-end            SessionEnd hook; queues a detached summarize job
   summarize JOB          write the thread entry for a finished session
   thread-path            print a collision-safe thread file path for a manual /log
@@ -16,7 +17,7 @@ Subcommands
   register PROJECT       map the current repo's git remote to PROJECT
   archive [--days N]     move daily notes older than N days to Archive/
   review-data [--days N] caps, decisions and tenet candidates for reviews
-  review                 run the weekly (and, when due, quarterly) review via configured backend
+  review                 run the weekly (and, when due, quarterly) review via the configured backend or Kimi
   context [--cwd DIR]    print the session-start context (debugging)
   publish FILE           cloud sessions: commit and push a thread file to GitHub
   git-sync               scheduled every 5 min on the sync computer: sync the vault with GitHub
@@ -392,7 +393,7 @@ def build_context(cwd, sid: str, start: dt.datetime, agent: str = "claude") -> s
         log_note,
         f"Memory.md files change only through {OWNER}'s reviews; durable rules go under Tenet candidates in the thread log.",
     ]
-    if IS_CLOUD and GLOBAL_MEMORY.exists():
+    if (IS_CLOUD or agent == "kimi") and GLOBAL_MEMORY.exists():
         parts.append(f"\n## Global memory (Memory.md)\n{strip_frontmatter(GLOBAL_MEMORY)}")
     pm = PROJECTS / project / "Memory.md"
     if pm.exists():
@@ -424,6 +425,41 @@ def cmd_session_start(args) -> None:
                                                  "additionalContext": ctx}}))
 
 
+def kimi_cache_path(sid: str) -> Path:
+    safe = re.sub(r"[^A-Za-z0-9_.-]", "_", sid or "unknown")
+    return STATE_DIR / "kimi-sessions" / f"{safe}.json"
+
+
+def cmd_session_stop(args) -> None:
+    if os.environ.get(CHILD_ENV):
+        return
+    payload = read_hook_input()
+    if payload.get("agent_id", "main") != "main" or not payload.get("transcript_path"):
+        return
+    path = kimi_cache_path(payload.get("session_id", ""))
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"session_id": payload.get("session_id", ""),
+                                "cwd": payload.get("cwd") or os.getcwd(),
+                                "transcript_path": payload["transcript_path"]}), encoding="utf-8")
+
+
+def kimi_transcript(payload: dict) -> Path | None:
+    candidates = [payload.get("transcript_path", "")]
+    cached = kimi_cache_path(payload.get("session_id", ""))
+    if cached.exists():
+        try:
+            saved = json.loads(cached.read_text(encoding="utf-8"))
+            payload["cwd"] = payload.get("cwd") or saved.get("cwd")
+            candidates.append(saved.get("transcript_path", ""))
+        except Exception:
+            pass
+    home = Path(os.environ.get("KIMI_CODE_HOME") or (Path.home() / ".kimi-code"))
+    sid = payload.get("session_id", "")
+    if sid:
+        candidates.extend(str(p) for p in home.glob(f"sessions/*/{sid}/agents/main/wire.jsonl"))
+    return next((Path(p) for p in candidates if p and Path(p).is_file()), None)
+
+
 def spawn_detached(cmd) -> None:
     env = dict(os.environ)
     env[CHILD_ENV] = "1"
@@ -444,10 +480,14 @@ def cmd_session_end(args) -> None:
     if os.environ.get(CHILD_ENV):
         return
     payload = read_hook_input()
-    tp = payload_transcript_path(payload)
+    agent = detect_agent(payload, args.agent)
+    if agent == "kimi":
+        transcript = kimi_transcript(payload)
+        tp = str(transcript) if transcript else ""
+    else:
+        tp = payload_transcript_path(payload)
     if not tp:
         return
-    agent = detect_agent(payload, getattr(args, "agent", "auto"))
     sid = payload_session_id(payload)
     queue = STATE_DIR / "queue"
     queue.mkdir(parents=True, exist_ok=True)
@@ -459,14 +499,18 @@ def cmd_session_end(args) -> None:
     payload["machine"] = platform.node()
     job = queue / f"{sid or now().strftime('%Y%m%d%H%M%S')}.json"
     job.write_text(json.dumps(payload), encoding="utf-8")
-    cmd = [sys.executable, str(Path(__file__).resolve()), "summarize", str(job),
-           "--model", args.model or DEFAULT_MODEL,
-           "--backend", getattr(args, "backend", None) or DEFAULT_BACKEND,
-           "--agent", agent]
-    if getattr(args, "cli", None):
-        cmd += ["--cli", args.cli]
-    if args.claude:
-        cmd += ["--claude", args.claude]
+    cmd = [sys.executable, str(Path(__file__).resolve()), "summarize", str(job), "--agent", agent]
+    if agent == "kimi":
+        if args.kimi:
+            cmd += ["--kimi", args.kimi]
+        if args.model:
+            cmd += ["--model", args.model]
+    else:
+        cmd += ["--model", args.model or DEFAULT_MODEL, "--backend", args.backend or DEFAULT_BACKEND]
+        if args.cli:
+            cmd += ["--cli", args.cli]
+        if args.claude:
+            cmd += ["--claude", args.claude]
     spawn_detached(cmd)
 
 
@@ -494,11 +538,12 @@ def window_start(stamps, gap_hours: float = SESSION_GAP_HOURS):
     return start
 
 
-def parse_transcript(path: Path) -> dict:
-    out = {"turns": [], "files": [], "stamps": [], "user_turns": 0,
-           "first_user": "", "cwd": None, "branch": None}
-    raw = []   # (ts, kind, payload) so the old part of a resumed session can be dropped
-    _parse_lines(path, out, raw)
+def empty_transcript() -> dict:
+    return {"turns": [], "files": [], "stamps": [], "user_turns": 0,
+            "first_user": "", "cwd": None, "branch": None}
+
+
+def finish_transcript(out: dict, raw: list) -> dict:
     start = window_start(out["stamps"])
     keep = [r for r in raw if start is None or r[0] is None or r[0] >= start]
     for ts, kind, payload in keep:
@@ -506,8 +551,8 @@ def parse_transcript(path: Path) -> dict:
             out["user_turns"] += 1
             out["first_user"] = out["first_user"] or payload
             out["turns"].append(("USER", payload[:4000]))
-        elif kind == "claude":
-            out["turns"].append(("CLAUDE", payload[:2000]))
+        elif kind in ("claude", "kimi"):
+            out["turns"].append((kind.upper(), payload[:2000]))
         elif kind == "file":
             if payload not in out["files"]:
                 out["files"].append(payload)
@@ -533,6 +578,130 @@ def _record_tool(ts, name: str, inp: dict, raw: list) -> None:
     detail = (fp or inp.get("command") or inp.get("CommandLine") or inp.get("pattern")
               or inp.get("url") or inp.get("description") or "")
     raw.append((ts, "tool", f"{name} {str(detail)[:200]}".strip()))
+
+
+def parse_transcript(path: Path) -> dict:
+    if path.name == "wire.jsonl":
+        return parse_kimi_transcript(path)
+    out = empty_transcript()
+    raw = []   # (ts, kind, payload) so the old part of a resumed session can be dropped
+    _parse_lines(path, out, raw)
+    return finish_transcript(out, raw)
+
+
+def parse_kimi_ts(value):
+    if isinstance(value, str):
+        try:
+            value = float(value)
+        except ValueError:
+            return parse_ts(value)
+    if not isinstance(value, (int, float)) or isinstance(value, bool):
+        return None
+    try:
+        seconds = value / 1000 if abs(value) >= 100_000_000_000 else value
+        return dt.datetime.fromtimestamp(seconds, dt.timezone.utc).astimezone(TZ)
+    except (OverflowError, OSError, ValueError):
+        return None
+
+
+def kimi_text(content) -> str:
+    if isinstance(content, str):
+        return content.strip()
+    if not isinstance(content, list):
+        return ""
+    parts = []
+    for part in content:
+        if isinstance(part, str):
+            parts.append(part)
+        elif isinstance(part, dict) and part.get("type") == "text" and isinstance(part.get("text"), str):
+            parts.append(part["text"])
+    return "\n".join(parts).strip()
+
+
+def kimi_origin_allowed(*objects) -> bool:
+    for obj in objects:
+        origin = obj.get("origin") if isinstance(obj, dict) else None
+        kind = origin.get("kind") if isinstance(origin, dict) else origin
+        if kind in ("injection", "system"):
+            return False
+    return True
+
+
+def parse_kimi_transcript(path: Path) -> dict:
+    out = empty_transcript()
+    raw = []
+    seen_prompts = set()
+    last_ts = None
+    with open(path, encoding="utf-8", errors="replace") as f:
+        for line in f:
+            try:
+                e = json.loads(line)
+            except Exception:
+                continue
+            if not isinstance(e, dict):
+                continue
+            agent_id = e.get("agent_id", e.get("agentId"))
+            if agent_id not in (None, "", "main"):
+                continue
+            out["cwd"] = e.get("cwd") or out["cwd"]
+            out["branch"] = e.get("gitBranch") or out["branch"]
+            event_type = e.get("type")
+            if event_type not in ("turn.prompt", "context.append_message", "context.append_loop_event"):
+                continue
+
+            ts = parse_kimi_ts(e.get("time"))
+            if ts:
+                out["stamps"].append(ts)
+                last_ts = ts
+            ts = ts or last_ts
+
+            if event_type == "turn.prompt":
+                if not kimi_origin_allowed(e):
+                    continue
+                text = kimi_text(e.get("input"))
+                normalized = re.sub(r"\s+", " ", text).strip()
+                if normalized and normalized not in seen_prompts:
+                    seen_prompts.add(normalized)
+                    raw.append((ts, "user", text))
+                continue
+
+            if event_type == "context.append_message":
+                message = e.get("message") or {}
+                role = message.get("role")
+                if role not in ("user", "assistant") or not kimi_origin_allowed(e, message):
+                    continue
+                text = kimi_text(message.get("content"))
+                if not text:
+                    continue
+                if role == "user":
+                    normalized = re.sub(r"\s+", " ", text).strip()
+                    if normalized in seen_prompts:
+                        continue
+                    seen_prompts.add(normalized)
+                    raw.append((ts, "user", text))
+                else:
+                    raw.append((ts, "kimi", text))
+                continue
+
+            event = e.get("event") or {}
+            if not kimi_origin_allowed(e, event):
+                continue
+            if event.get("type") == "content.part":
+                part = event.get("part") or {}
+                if part.get("type") == "text":
+                    text = kimi_text(part.get("text"))
+                    if text:
+                        raw.append((ts, "kimi", text))
+            elif event.get("type") == "tool.call":
+                name = event.get("name", "")
+                inp = event.get("args") or {}
+                fp = inp.get("file_path") or inp.get("notebook_path") or inp.get("path")
+                if name in ("Edit", "Write", "MultiEdit", "NotebookEdit", "ApplyPatch") and fp:
+                    raw.append((ts, "file", fp))
+                detail = fp or inp.get("command") or inp.get("pattern") or inp.get("url") \
+                    or inp.get("description") or ""
+                raw.append((ts, "tool", f"{name} {str(detail)[:200]}".strip()))
+    return finish_transcript(out, raw)
 
 
 def _parse_gemini_messages(messages: list, out: dict, raw: list) -> None:
@@ -742,6 +911,31 @@ def call_claude(claude, model, project, files, digest):
     return call_summarizer("claude", None, claude, model, project, files, digest)
 
 
+def call_kimi(kimi, model, project, files, digest):
+    kimi = kimi or shutil.which("kimi")
+    if not kimi:
+        log("summarize: kimi CLI not found")
+        return None
+    instructions = (SYSTEM / "prompts" / "summarize.md").read_text(encoding="utf-8") \
+        .replace("{project}", project).replace("{files}", ", ".join(files) or "none")
+    cmd = [kimi, "-p", "--stdin", "--output-format", "text"]
+    if model:
+        cmd += ["--model", model]
+    env = dict(os.environ)
+    env[CHILD_ENV] = "1"
+    try:
+        r = subprocess.run(cmd, input=instructions + "\n\nTranscript digest:\n" + digest,
+                           capture_output=True, text=True, timeout=300, cwd=tempfile.gettempdir(),
+                           env=env, encoding="utf-8", **_no_window())
+    except Exception as exc:
+        log(f"summarize: kimi call failed: {exc}")
+        return None
+    if r.returncode != 0:
+        log(f"summarize: kimi exit {r.returncode}: {r.stderr.strip()[:300]}")
+        return None
+    return parse_kimi_output(r.stdout)
+
+
 def parse_summary_output(out: str):
     title = re.search(r"^TITLE:\s*(.+)$", out, re.M)
     slug = re.search(r"^SLUG:\s*(.+)$", out, re.M)
@@ -758,6 +952,11 @@ def parse_summary_output(out: str):
 
 
 parse_claude_output = parse_summary_output
+
+
+def parse_kimi_output(out: str):
+    normalized = re.sub(r"(?m)^•\s?", "", out)
+    return parse_claude_output(normalized)
 
 
 def fallback_summary(data, transcript_path):
@@ -800,10 +999,13 @@ def cmd_summarize(args) -> None:
         start = data["start"] or now()
         end = data["end"] or now()
         branch = data["branch"] or (repo_branch(cwd) if cwd else "")
-        agent = payload.get("agent") or getattr(args, "agent", None) or "claude"
-        result = call_summarizer(getattr(args, "backend", None), getattr(args, "cli", None),
-                                 args.claude, args.model, project, data["files"],
-                                 build_digest(data["turns"]))
+        agent = payload.get("agent") or args.agent or "claude"
+        digest = build_digest(data["turns"])
+        if agent == "kimi":
+            result = call_kimi(args.kimi, args.model, project, data["files"], digest)
+        else:
+            result = call_summarizer(args.backend, args.cli, args.claude, args.model or DEFAULT_MODEL,
+                                     project, data["files"], digest)
         logged_by = "auto"
         if result is None:
             result = fallback_summary(data, tp)
@@ -1159,20 +1361,28 @@ def cmd_onboard(args) -> None:
 
 
 def cmd_review(args) -> None:
-    name, cli, spec = resolve_backend(getattr(args, "backend", None), getattr(args, "cli", None), args.claude)
-    if not cli or not spec:
-        sys.exit(f"Review backend {name or args.backend or 'auto'} CLI not found; "
-                 "pass --backend claude|gemini and --cli /path/to/cli (or --claude /path/to/claude)")
-    eff_model = args.model
-    if name != "claude" and eff_model == DEFAULT_MODEL and CONFIG.get("summary_backend", "auto") == "auto":
-        eff_model = spec.get("default_model", "")
     prompt = ("You are running the scheduled Midgard memory review. The current folder is the vault root. "
               "Read _system/prompts/weekly-review.md and follow it exactly. Only write files under Reviews/; "
               "the archive command may move old daily notes. Never edit any Memory.md, "
               "Archive/retired-tenets.md or thread file.")
-    cmd = _build_backend_cmd(spec, "review", cli, prompt, eff_model)
-    if not cmd:
-        sys.exit(f"Backend {name} does not define a review command")
+    if args.agent == "kimi":
+        name, kimi = "kimi", args.kimi or shutil.which("kimi")
+        if not kimi:
+            sys.exit("kimi CLI not found; pass --kimi /path/to/kimi")
+        cmd = [kimi, "-p", prompt, "--output-format", "text"]
+        if args.model:
+            cmd += ["--model", args.model]
+    else:
+        name, cli, spec = resolve_backend(args.backend, args.cli, args.claude)
+        if not cli or not spec:
+            sys.exit(f"Review backend {name or args.backend or 'auto'} CLI not found; "
+                     "pass --backend claude|gemini and --cli /path/to/cli (or --claude /path/to/claude)")
+        eff_model = args.model or DEFAULT_MODEL
+        if name != "claude" and eff_model == DEFAULT_MODEL and CONFIG.get("summary_backend", "auto") == "auto":
+            eff_model = spec.get("default_model", "")
+        cmd = _build_backend_cmd(spec, "review", cli, prompt, eff_model)
+        if not cmd:
+            sys.exit(f"Backend {name} does not define a review command")
     env = dict(os.environ)
     env[CHILD_ENV] = "1"
     r = subprocess.run(cmd, cwd=str(VAULT), env=env, capture_output=True, text=True,
@@ -1201,20 +1411,24 @@ def main() -> None:
     ap = argparse.ArgumentParser(prog="midgard")
     sub = ap.add_subparsers(dest="cmd", required=True)
     p = sub.add_parser("session-start")
-    p.add_argument("--agent", default="auto", choices=["auto", "claude", "gemini", "antigravity"])
+    p.add_argument("--agent", default="auto", choices=["auto", "claude", "gemini", "antigravity", "kimi"])
+    p = sub.add_parser("session-stop")
+    p.add_argument("--agent", choices=("claude", "kimi"), default="claude")
     p = sub.add_parser("session-end")
-    p.add_argument("--agent", default="auto", choices=["auto", "claude", "gemini", "antigravity"])
+    p.add_argument("--agent", default="auto", choices=["auto", "claude", "gemini", "antigravity", "kimi"])
     p.add_argument("--backend", default=DEFAULT_BACKEND)
     p.add_argument("--cli")
     p.add_argument("--claude")
-    p.add_argument("--model", default=DEFAULT_MODEL)
+    p.add_argument("--kimi")
+    p.add_argument("--model")
     p = sub.add_parser("summarize")
     p.add_argument("job")
     p.add_argument("--agent", default="claude")
     p.add_argument("--backend", default=DEFAULT_BACKEND)
     p.add_argument("--cli")
     p.add_argument("--claude")
-    p.add_argument("--model", default=DEFAULT_MODEL)
+    p.add_argument("--kimi")
+    p.add_argument("--model")
     p = sub.add_parser("thread-path")
     p.add_argument("--cwd")
     p.add_argument("--agent")
@@ -1235,10 +1449,13 @@ def main() -> None:
     p.add_argument("file")
     sub.add_parser("git-sync")
     p = sub.add_parser("review")
+    p.add_argument("--agent", choices=("claude", "kimi"), default="claude",
+                   help="kimi: review with Kimi Code instead of the configured backend")
     p.add_argument("--backend", default=DEFAULT_BACKEND)
     p.add_argument("--cli")
     p.add_argument("--claude")
-    p.add_argument("--model", default=DEFAULT_MODEL)
+    p.add_argument("--kimi")
+    p.add_argument("--model")
     p = sub.add_parser("install-kit")
     p.add_argument("--repo", default=".")
     p.add_argument("--agents", default="claude",
@@ -1249,13 +1466,14 @@ def main() -> None:
     p.add_argument("--agents", default="claude",
                    help="comma-separated: claude,antigravity,gemini,all (default: claude)")
     args = ap.parse_args()
-    handlers = {"session-start": cmd_session_start, "session-end": cmd_session_end,
-                "summarize": cmd_summarize, "thread-path": cmd_thread_path, "daily": cmd_daily,
+    handlers = {"session-start": cmd_session_start, "session-stop": cmd_session_stop,
+                "session-end": cmd_session_end, "summarize": cmd_summarize,
+                "thread-path": cmd_thread_path, "daily": cmd_daily,
                 "register": cmd_register, "archive": cmd_archive,
                 "review-data": cmd_review_data, "context": cmd_context,
                 "publish": cmd_publish, "git-sync": cmd_git_sync,
                 "install-kit": cmd_install_kit, "onboard": cmd_onboard, "review": cmd_review}
-    if args.cmd in ("session-start", "session-end"):
+    if args.cmd in ("session-start", "session-stop", "session-end"):
         try:
             handlers[args.cmd](args)
         except Exception as exc:          # a hook must never break the agent

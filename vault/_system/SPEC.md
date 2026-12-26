@@ -3,10 +3,10 @@ type: spec
 ---
 # Midgard — how this vault works
 
-Midgard is long-term memory for Claude Code. It's an Obsidian vault holding global tenets, per-project memory and a log of every Claude session. Claude reads it at the start of a session and adds to it at the end. Full docs: https://github.com/TK7/midgard-memory
+Midgard is long-term memory for Claude Code and Kimi Code. It's an Obsidian vault holding global tenets, per-project memory and a log of local agent sessions. Each agent reads it at the start of a session and adds to it at the end. Full docs: https://github.com/TK7/midgard-memory
 
 ## What lives where
-- **This vault**: Claude's memory. Global tenets, per-project memory, one file per session ("thread"), and weekly reviews.
+- **This vault**: agent memory. Global tenets, per-project memory, one file per session ("thread"), and weekly reviews.
 - **A structured tracker (optional)**: Notion, Linear or GitHub Projects hold to-dos, roadmaps and decision records that people work in together. The vault links to them and doesn't copy them.
 - **Each repo's CLAUDE.md**: code rules, such as stack, branching and conventions, so they travel with the code.
 
@@ -20,12 +20,19 @@ Midgard is long-term memory for Claude Code. It's an Obsidian vault holding glob
 | `Daily/YYYY-MM-DD/HHMM-<project>-<slug>.md` | One file per thread, so parallel sessions never write the same file. |
 | `Reviews/` | Weekly (`YYYY-Www`) and quarterly (`YYYY-Qn`) proposals with checkboxes. |
 | `Archive/` | Daily notes older than 90 days, and `retired-tenets.md`. |
-| `_system/` | This spec, `config.json`, `midgard.py`, `install.py`, templates, prompts, commands, repo kit. |
+| `_system/` | This spec, `config.json`, `midgard.py`, `install.py`, templates, prompts, Claude commands, Kimi skills, repo kit. |
 
 ## A local Claude Code session
 1. **Start.** The user-level CLAUDE.md imports `Memory.md`. A SessionStart hook works out the project from the repo's git remote, then adds that project's Memory.md plus the Decisions and Open items from its last 3 threads.
 2. **During.** `/log [title]` writes a checkpoint.
 3. **End.** A SessionEnd hook queues a job and returns at once. A detached process sends a redacted digest of the transcript to `claude -p` and writes the thread file, replacing any checkpoint from the same session. A resumed session is dated by its latest stretch of work. Sessions with fewer than 2 prompts and no edits are skipped. Errors go to `~/.midgard/midgard.log`.
+
+## A local Kimi Code CLI/Desktop session
+1. **Install.** `install.py --kimi` writes a marked block in `$KIMI_CODE_HOME/config.toml` (default `~/.kimi-code/config.toml`), a marked block in `AGENTS.md`, and three directory-form skills. It does not create or change Claude files. `install.py --kimi --uninstall` removes only Midgard-owned Kimi additions.
+2. **Start.** SessionStart loads global memory, project memory, recent Decisions and Open items, and the checkpoint path through `hookSpecificOutput.additionalContext`.
+3. **During.** `/skill:midgard-log [title]` writes a checkpoint. Stop caches the main agent's `transcript_path` and working directory under `~/.midgard/kimi-sessions/`; subagent and child events are ignored.
+4. **End.** SessionEnd uses the supplied or cached path, falling back to `$KIMI_CODE_HOME/sessions/*/<session-id>/agents/main/wire.jsonl`, then queues the same detached summary pipeline used by Claude. The Kimi parser keeps user prompts, visible assistant text and tool calls; ignores reasoning, injected/system messages, usage/model bookkeeping and subagent events; collects edited paths; and applies the shared latest-work-window and redaction rules.
+5. **Summarize.** `kimi -p --stdin --output-format text` produces the entry. `--model` is added only when explicitly configured with `--kimi-model`; Claude's `sonnet` default is never sent to Kimi. Failures produce the shared fallback entry. Remote Kimi targets are not supported because hooks run on the local carrier.
 
 ## A cloud Claude Code session (Claude Code on the web)
 1. Each project repo carries the repo kit. Its SessionStart hook runs only when `CLAUDE_CODE_REMOTE=true`. It clones the vault from GitHub into `~/.midgard-vault` and loads the global memory, the project's memory and recent threads.
@@ -35,20 +42,24 @@ Midgard is long-term memory for Claude Code. It's an Obsidian vault holding glob
 - **GitHub bridge**: exactly one computer, `sync_host` in config, runs `midgard.py git-sync` every 5 minutes. It commits local changes, pulls cloud entries, rebuilds daily notes and pushes. Its git data lives outside the vault (`git_dir`), so no sync service ever touches it.
 - **Git-only**: every computer's vault is its own clone, and each one runs `git-sync`.
 - Cloud sessions only add thread files and never edit daily notes or Memory.md, so parallel pushes don't conflict.
+- Claude and Kimi use the same registry, thread schema, daily-note embeds and GitHub bridge.
 
 ## Tenets
 - **Global**: preferences that stay the same for every new project.
 - **Project**: rules for one project. A project departs from a global tenet only with `Overrides global: <tenet> → <rule>`.
-- Claude never edits a Memory.md on its own. It proposes tenet candidates, the owner ticks them in a review, and `/promote` applies them.
+- Agents never edit a Memory.md on their own. They propose tenet candidates, the owner ticks them in a review, and `/promote` or `/skill:midgard-promote` applies them.
 - Retired tenets move to `Archive/retired-tenets.md` with the date and reason.
 
 ## Reviews
 - **Weekly**: promotions from the week's tenet candidates, cuts for files over their cap, and archiving of daily notes older than 90 days.
 - **Quarterly** (first weekly run of Jan/Apr/Jul/Oct): contradictions, unused tenets, cross-project duplicates, overtaken tenets, and a cap report.
-- Run by `install.py --reviews` (launchd, Task Scheduler or cron, running `midgard.py review`) or by a Claude app scheduled task.
+- Run by `install.py --reviews` for Claude or `install.py --kimi --reviews` for Kimi (launchd, Task Scheduler or cron, running `midgard.py review` with the selected agent), or by a Claude app scheduled task.
 
 ## Commands (local Claude Code)
 `/log [title]` · `/promote [review]` · `/register-project <name>`
 
+## Skills (local Kimi Code)
+`/skill:midgard-log [title]` · `/skill:midgard-promote [review]` · `/skill:midgard-register-project <name>`
+
 ## Maintenance
-`midgard.py context` · `review-data --days 7` · `archive --days 90` · `daily` · `register <project>` · `onboard <project> --repo DIR` · `install-kit --repo DIR` · `publish <file>` · `git-sync` · `review`
+`midgard.py context` · `review-data --days 7` · `archive --days 90` · `daily` · `register <project>` · `onboard <project> --repo DIR` · `install-kit --repo DIR` · `publish <file>` · `git-sync` · `review [--agent kimi]`

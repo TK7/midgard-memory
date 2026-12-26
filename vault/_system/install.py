@@ -5,12 +5,14 @@
     python3 install.py                  wire Claude Code on this computer to the vault
     python3 install.py --target all     wire Claude Code, Gemini CLI, and Antigravity
     python3 install.py --target gemini,antigravity   wire specific agents only
+    python3 install.py --kimi           wire local Kimi Code CLI/Desktop instead
     python3 install.py --git-sync URL   make this the one computer that syncs the vault with
                                         GitHub every 5 minutes (vault in a synced folder)
     python3 install.py --git-only       the vault is itself a git clone: sync it every 5 minutes
     python3 install.py --reviews        run the weekly review on a schedule via configured backend
     python3 install.py --dry-run        show what would change
-    python3 install.py --uninstall      remove Claude's wiring and the scheduled jobs (--target all: every agent)
+    python3 install.py --uninstall      remove Claude's wiring and the scheduled jobs (--target all:
+                                        every --target agent; --kimi: only Kimi's)
 
 On Windows use `python` instead of `python3`.
 
@@ -18,6 +20,8 @@ Targets:
   claude       ~/.claude/CLAUDE.md, settings.json hooks, commands/*.md
   gemini       ~/.gemini/GEMINI.md, settings.json hooks, commands/*.toml
   antigravity  ~/.gemini/config/plugins/midgard/ (plugin.json, hooks.json, rules/AGENTS.md, skills/)
+Kimi mode touches config.toml, AGENTS.md, and skills/ under $KIMI_CODE_HOME (default ~/.kimi-code).
+Existing files are backed up before Midgard changes them.
 """
 from __future__ import annotations
 
@@ -120,6 +124,93 @@ def update_claude_md(claude_dir: Path, dry: bool, remove: bool) -> None:
     if not remove:
         text = (text.rstrip() + "\n\n" if text.strip() else "") + claude_md_block() + "\n"
     write(path, text, dry, posix(path))
+
+
+def agents_md_block() -> str:
+    return (f"{START}\n"
+            "## Midgard memory\n"
+            f"Global tenets, always loaded:\n@{posix(VAULT)}/Memory.md\n\n"
+            f"The Midgard vault at {posix(VAULT)} holds per-project memory and daily thread logs. "
+            "SessionStart, Stop, and SessionEnd hooks load context and capture the session transcript. "
+            f"Memory.md files are review-controlled by {owner()}; durable rules go under Tenet candidates "
+            "in the thread log instead.\n\n"
+            "Available Midgard skills:\n"
+            "- `/skill:midgard-log [optional title]` — checkpoint the current session.\n"
+            "- `/skill:midgard-promote [review file]` — apply approved review items.\n"
+            "- `/skill:midgard-register-project <project-name>` — register the current repository.\n"
+            f"{END}")
+
+
+def update_agents_md(kimi_dir: Path, dry: bool, remove: bool) -> None:
+    path = kimi_dir / "AGENTS.md"
+    text = path.read_text(encoding="utf-8") if path.exists() else ""
+    text = strip_block(text)
+    if not remove:
+        text = (text.rstrip() + "\n\n" if text.strip() else "") + agents_md_block() + "\n"
+    write(path, text, dry, posix(path))
+
+
+TOML_START, TOML_END = "# midgard:start", "# midgard:end"
+
+
+def strip_toml_block(text: str) -> str:
+    if TOML_START in text and TOML_END in text:
+        pre, rest = text.split(TOML_START, 1)
+        text = pre.rstrip() + "\n" + rest.split(TOML_END, 1)[1].lstrip()
+    return text.rstrip() + "\n" if text.strip() else ""
+
+
+def toml_string(value: str) -> str:
+    return json.dumps(value, ensure_ascii=False)
+
+
+def update_kimi_config(kimi_dir: Path, kimi_cli, model: str, dry: bool, remove: bool) -> None:
+    path = kimi_dir / "config.toml"
+    text = path.read_text(encoding="utf-8") if path.exists() else ""
+    text = strip_toml_block(text)
+    if not remove:
+        py = q(sys.executable)
+        start = f"{py} {q(SCRIPT)} session-start --agent kimi"
+        stop = f"{py} {q(SCRIPT)} session-stop --agent kimi"
+        end = f"{py} {q(SCRIPT)} session-end --agent kimi"
+        if kimi_cli:
+            end += f" --kimi {q(kimi_cli)}"
+        if model:
+            end += f" --model {q(model)}"
+        rows = [("SessionStart", "startup|resume", start, 15),
+                ("Stop", None, stop, 15),
+                ("SessionEnd", "exit|archive", end, 15)]
+        block = [TOML_START]
+        for event, matcher, command, timeout in rows:
+            block += ["[[hooks]]", f"event = {toml_string(event)}"]
+            if matcher:
+                block += [f"matcher = {toml_string(matcher)}"]
+            block += [f"command = {toml_string(command)}", f"timeout = {timeout}", ""]
+        block += [TOML_END]
+        text = (text.rstrip() + "\n\n" if text.strip() else "") + "\n".join(block) + "\n"
+    write(path, text, dry, posix(path))
+
+
+def update_kimi_skills(kimi_dir: Path, dry: bool, remove: bool) -> None:
+    for src_dir in sorted((SYSTEM / "kimi-skills").iterdir()):
+        if not src_dir.is_dir():
+            continue
+        src = src_dir / "SKILL.md"
+        dest = kimi_dir / "skills" / src_dir.name / "SKILL.md"
+        existing = dest.read_text(encoding="utf-8") if dest.exists() else None
+        if existing is not None and MARKER not in existing:
+            print(f"  skipped    {posix(dest)} (exists and isn't Midgard's; rename it and rerun)")
+            continue
+        if remove:
+            if existing is not None:
+                print(f"  {'would remove' if dry else 'removed'}  {posix(dest)}")
+                if not dry:
+                    dest.unlink()
+            continue
+        text = (src.read_text(encoding="utf-8")
+                .replace("{{VAULT}}", posix(VAULT))
+                .replace("{{PYTHON}}", posix(sys.executable)))
+        write(dest, text, dry, posix(dest))
 
 
 def is_ours(group) -> bool:
@@ -618,6 +709,12 @@ def main() -> None:
     ap.add_argument("--uninstall", action="store_true")
     ap.add_argument("--backend", help="summary/review CLI backend: auto, claude, gemini, or custom (default: config)")
     ap.add_argument("--cli", help="path to the backend CLI (default: found on PATH)")
+    ap.add_argument("--kimi", action="store_true", help="wire Kimi Code instead of Claude Code")
+    ap.add_argument("--kimi-cli", help="path to the kimi CLI (default: found on PATH)")
+    ap.add_argument("--kimi-dir", default=str(Path(os.environ.get("KIMI_CODE_HOME") or
+                                                   (Path.home() / ".kimi-code")).expanduser()),
+                    help=argparse.SUPPRESS)
+    ap.add_argument("--kimi-model", default="", help="model for Kimi summaries and reviews (default: CLI choice)")
     ap.add_argument("--claude", help="path to the claude CLI (default: found on PATH)")
     ap.add_argument("--model", help="model for session summaries (default: config summary_model)")
     ap.add_argument("--claude-dir", default=str(Path.home() / ".claude"), help=argparse.SUPPRESS)
@@ -634,14 +731,17 @@ def main() -> None:
     if args.init:
         run_init(args, args.dry_run)
         if not any([args.git_sync, args.git_only, args.reviews]):
-            print("Next: run install.py again without --init (or with --target all) to wire up your agents.")
+            if args.kimi:
+                print("Next: run install.py --kimi again to wire up Kimi Code on this computer.")
+            else:
+                print("Next: run install.py again without --init (or with --target all) to wire up your agents.")
             return
 
     cfg = load_config()
     if not cfg.get("owner_name") and not args.uninstall:
         sys.exit("Run `install.py --init` first.")
 
-    targets = parse_targets(args.target)
+    targets = ["kimi"] if args.kimi else parse_targets(args.target)
     backend = args.backend or cfg.get("summary_backend") or "auto"
     model = args.model or cfg.get("summary_model") or "sonnet"
     claude_dir = Path(args.claude_dir).expanduser()
@@ -651,6 +751,17 @@ def main() -> None:
     gemini_cli = (args.cli if backend == "gemini" else None) or shutil.which("gemini")
 
     print(f"Targets:       {', '.join(targets)}")
+    if args.kimi:
+        kimi_dir = Path(args.kimi_dir).expanduser()
+        kimi_cli = args.kimi_cli or shutil.which("kimi")
+        kimi_model = args.kimi_model
+        print(f"Kimi CLI:      {posix(kimi_cli) if kimi_cli else 'NOT FOUND'}")
+        if not args.uninstall and not kimi_cli:
+            print("  warning: kimi isn't on PATH; session summaries will fall back to a basic entry.\n"
+                  "           Rerun with --kimi-cli /path/to/kimi to fix.")
+        update_kimi_config(kimi_dir, kimi_cli, kimi_model, args.dry_run, args.uninstall)
+        update_agents_md(kimi_dir, args.dry_run, args.uninstall)
+        update_kimi_skills(kimi_dir, args.dry_run, args.uninstall)
     if "claude" in targets:
         print(f"Claude CLI:    {posix(claude_cli) if claude_cli else 'NOT FOUND'}")
         if not args.uninstall and not claude_cli:
@@ -676,8 +787,9 @@ def main() -> None:
     sched = not args.no_schedule
     if args.uninstall:
         if sched:
-            # These jobs serve the shared vault, so removing only another agent leaves them running.
-            for name in ("git-sync", "review") if "claude" in targets else ():
+            # git-sync and the shared review serve the whole vault, so removing another agent leaves them running.
+            jobs = ("review-kimi",) if args.kimi else ("git-sync", "review") if "claude" in targets else ()
+            for name in jobs:
                 schedule(name, [], every_minutes=5, dry=args.dry_run, remove=True)
         print(f"Done. Midgard is unhooked from {', '.join(targets)} on this computer; the vault is untouched.")
         return
@@ -688,11 +800,19 @@ def main() -> None:
     if (args.git_sync or args.git_only) and sched:
         schedule("git-sync", ["git-sync"], every_minutes=5, dry=args.dry_run)
     if args.reviews and sched:
-        rev_backend, rev_cli = resolve_review_backend(backend, args.cli, args.claude)
-        if not rev_cli:
-            sys.exit("--reviews needs a backend CLI (claude or gemini); pass --backend and --cli /path/to/cli")
         weekly = (cfg.get("review_day", "sunday").lower(), cfg.get("review_time", "18:40"))
-        schedule("review", ["review", "--backend", rev_backend, "--cli", rev_cli], weekly=weekly, dry=args.dry_run)
+        if args.kimi:
+            if not kimi_cli:
+                sys.exit("--reviews needs the kimi CLI; pass --kimi-cli /path/to/kimi")
+            review_args = ["review", "--agent", "kimi", "--kimi", kimi_cli]
+            if kimi_model:
+                review_args += ["--model", kimi_model]
+            schedule("review-kimi", review_args, weekly=weekly, dry=args.dry_run)
+        else:
+            rev_backend, rev_cli = resolve_review_backend(backend, args.cli, args.claude)
+            if not rev_cli:
+                sys.exit("--reviews needs a backend CLI (claude or gemini); pass --backend and --cli /path/to/cli")
+            schedule("review", ["review", "--backend", rev_backend, "--cli", rev_cli], weekly=weekly, dry=args.dry_run)
     if not args.dry_run:
         print("Done. Start a new session in a registered repo and ask:\n"
               "  \"What Midgard project is this?\"")
