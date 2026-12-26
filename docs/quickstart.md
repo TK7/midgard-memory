@@ -53,7 +53,7 @@ The default installer changes three things under `~/.claude`, backing each file 
 
 | File | What's added |
 | --- | --- |
-| `config.toml` | A marked block containing SessionStart, Stop, and SessionEnd hooks |
+| `hooks.toml` | A marked block with a `session_start` and a `session_end` hook |
 | `AGENTS.md` | A marked block with vault rules and skill names |
 | `skills/` | `midgard-log`, `midgard-promote`, and `midgard-register-project` |
 
@@ -73,7 +73,7 @@ python3 ~/Obsidian/Midgard/_system/midgard.py onboard my-app --repo .
 
 This maps the repo's remote to `my-app` in `Projects/_registry.md`, creates `Projects/my-app/Memory.md`, and adds the [repo kit](walkthrough-cloud.md#the-repo-kit) for Claude Code on the web. If you only use local Claude Code or Vibe, `midgard.py register my-app` is enough.
 
-In Vibe, you can instead run `/skill:midgard-register-project my-app` after starting a session in the repo.
+In Vibe, you can instead run `/midgard-register-project my-app` after starting a session in the repo.
 
 Open `Projects/my-app/Memory.md` in Obsidian and write two or three lines under **Purpose**.
 

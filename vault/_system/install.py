@@ -17,7 +17,7 @@ Claude mode touches three things in ~/.claude, backing each up first:
   CLAUDE.md      a marked block that imports the vault's Memory.md
   settings.json  SessionStart and SessionEnd hooks that run _system/midgard.py
   commands/      /log, /promote and /register-project
-Mistral mode touches config.toml, AGENTS.md, and skills/ under $VIBE_HOME
+Mistral mode touches hooks.toml, AGENTS.md, and skills/ under $VIBE_HOME
 (default ~/.vibe). Existing files are backed up before Midgard changes them.
 """
 from __future__ import annotations
@@ -26,6 +26,7 @@ import argparse
 import json
 import os
 import platform
+import re
 import shutil
 import subprocess
 import sys
@@ -122,17 +123,17 @@ def update_claude_md(claude_dir: Path, dry: bool, remove: bool) -> None:
 
 
 def vibe_agents_md_block() -> str:
+    # Vibe doesn't expand @imports, so the session_start hook supplies the global Memory.md.
     return (f"{START}\n"
             "## Midgard memory\n"
-            f"Global tenets, always loaded:\n@{posix(VAULT)}/Memory.md\n\n"
-            f"The Midgard vault at {posix(VAULT)} holds per-project memory and daily thread logs. "
-            "SessionStart, Stop, and SessionEnd hooks load context and capture the session transcript. "
-            f"Memory.md files are review-controlled by {owner()}; durable rules go under Tenet candidates "
-            "in the thread log instead.\n\n"
+            f"The Midgard vault at {posix(VAULT)} holds global tenets, per-project memory and daily thread logs. "
+            "A hook adds the relevant memory to the first message of each session, and another logs the session "
+            f"when it ends. Memory.md files are review-controlled by {owner()}; durable rules go under Tenet "
+            "candidates in the thread log instead.\n\n"
             "Available Midgard skills:\n"
-            "- `/skill:midgard-log [optional title]` — checkpoint the current session.\n"
-            "- `/skill:midgard-promote [review file]` — apply approved review items.\n"
-            "- `/skill:midgard-register-project <project-name>` — register the current repository.\n"
+            "- `/midgard-log [optional title]` — checkpoint the current session.\n"
+            "- `/midgard-promote [review file]` — apply approved review items.\n"
+            "- `/midgard-register-project <project-name>` — register the current repository.\n"
             f"{END}")
 
 
@@ -159,29 +160,35 @@ def toml_string(value: str) -> str:
     return json.dumps(value, ensure_ascii=False)
 
 
-def update_vibe_config(vibe_dir: Path, vibe_cli, model: str, dry: bool, remove: bool) -> None:
-    path = vibe_dir / "config.toml"
-    text = path.read_text(encoding="utf-8") if path.exists() else ""
-    text = strip_toml_block(text)
+def hook_program(path) -> str:
+    """Vibe runs hooks in PowerShell on Windows without Git Bash, where a quoted program name is just a string."""
+    text = posix(path)
+    return text if re.fullmatch(r"[\w./:~+-]+", text) else q(path)
+
+
+def update_vibe_hooks(vibe_dir: Path, vibe_cli, model: str, dry: bool, remove: bool) -> None:
+    config = vibe_dir / "config.toml"         # where an earlier version of this installer put its hooks
+    if config.exists() and TOML_START in (text := config.read_text(encoding="utf-8")):
+        write(config, strip_toml_block(text), dry, posix(config))
+    path = vibe_dir / "hooks.toml"
+    if remove and not path.exists():
+        return
+    text = strip_toml_block(path.read_text(encoding="utf-8")) if path.exists() else ""
     if not remove:
-        py = q(sys.executable)
-        start = f"{py} {q(SCRIPT)} session-start --agent mistral"
-        stop = f"{py} {q(SCRIPT)} session-stop --agent mistral"
-        end = f"{py} {q(SCRIPT)} session-end --agent mistral"
+        if re.search(r"(?m)^\s*hooks\s*=", text):
+            sys.exit(f"{path} defines hooks as one inline list, which can't be extended; "
+                     "rewrite it as [[hooks]] tables and rerun.")
+        start = f"{hook_program(sys.executable)} {q(SCRIPT)} session-start --agent mistral"
+        end = f"{hook_program(sys.executable)} {q(SCRIPT)} session-end --agent mistral"
         if vibe_cli:
             end += f" --vibe {q(vibe_cli)}"
         if model:
             end += f" --model {q(model)}"
-        rows = [("SessionStart", "startup|resume", start, 15),
-                ("Stop", None, stop, 15),
-                ("SessionEnd", "exit|archive", end, 15)]
         block = [TOML_START]
-        for event, matcher, command, timeout in rows:
-            block += ["[[hooks]]", f"event = {toml_string(event)}"]
-            if matcher:
-                block += [f"matcher = {toml_string(matcher)}"]
-            block += [f"command = {toml_string(command)}", f"timeout = {timeout}", ""]
-        block += [TOML_END]
+        for name, event, command in (("midgard-memory", "session_start", start), ("midgard-log", "session_end", end)):
+            block += ["[[hooks]]", f'name = "{name}"', f'type = "{event}"',
+                      f"command = {toml_string(command)}", "timeout = 15", ""]
+        block[-1] = TOML_END
         text = (text.rstrip() + "\n\n" if text.strip() else "") + "\n".join(block) + "\n"
     write(path, text, dry, posix(path))
 
@@ -523,7 +530,7 @@ def main() -> None:
         if not args.uninstall and not vibe_cli:
             print("  warning: vibe isn't on PATH; session summaries will fall back to a basic entry.\n"
                   "           Rerun with --vibe-cli /path/to/vibe to fix.")
-        update_vibe_config(vibe_dir, vibe_cli, model, args.dry_run, args.uninstall)
+        update_vibe_hooks(vibe_dir, vibe_cli, model, args.dry_run, args.uninstall)
         update_vibe_agents_md(vibe_dir, args.dry_run, args.uninstall)
         update_vibe_skills(vibe_dir, args.dry_run, args.uninstall)
     else:
@@ -541,7 +548,8 @@ def main() -> None:
     sched = not args.no_schedule
     if args.uninstall:
         if sched:
-            for name in ("git-sync", "review"):
+            # git-sync and Claude's review serve the shared vault, so Vibe leaves them running.
+            for name in ("review-mistral",) if args.mistral else ("git-sync", "review"):
                 schedule(name, [], every_minutes=5, dry=args.dry_run, remove=True)
         agent = "Vibe" if args.mistral else "Claude Code"
         print(f"Done. Midgard is unhooked from {agent} on this computer; the vault is untouched.")
@@ -560,7 +568,7 @@ def main() -> None:
             review_args = ["review", "--agent", "mistral", "--vibe", vibe_cli]
             if model:
                 review_args += ["--model", model]
-            schedule("review", review_args, weekly=weekly, dry=args.dry_run)
+            schedule("review-mistral", review_args, weekly=weekly, dry=args.dry_run)
         else:
             if not claude_cli:
                 sys.exit("--reviews needs the claude CLI; pass --claude /path/to/claude")

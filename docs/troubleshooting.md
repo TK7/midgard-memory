@@ -1,6 +1,6 @@
 # Troubleshooting
 
-Start with the log on the computer in question: `~/.midgard/midgard.log`. Scheduled jobs also log to `~/.midgard/git-sync.log` and `~/.midgard/review.log`.
+Start with the log on the computer in question: `~/.midgard/midgard.log`. Scheduled jobs also log to `~/.midgard/git-sync.log` and `~/.midgard/review.log` (`review-mistral.log` for Vibe).
 
 ## Claude doesn't know the project
 
@@ -14,7 +14,7 @@ Start with the log on the computer in question: `~/.midgard/midgard.log`. Schedu
 - Summaries run in the background and take up to a minute or two.
 - If the log says `claude CLI not found`, rerun `install.py --claude /path/to/claude`. For Vibe, `vibe CLI not found` means rerun `install.py --mistral --vibe-cli /path/to/vibe`. Hooks may not see your shell's PATH.
 - An entry marked `logged_by: "auto-fallback"` means the agent CLI call failed. The log has the reason.
-- Vibe only: check `~/.vibe/config.toml` mentions `midgard.py` and that `$VIBE_HOME/sessions/` holds the session's `transcript.jsonl`. Rerun `install.py --mistral` if the hooks are missing.
+- Vibe only: check `~/.vibe/hooks.toml` mentions `midgard.py` and that `$VIBE_HOME/logs/session/unified/` has a folder for the session. Midgard reads the format of Vibe 3.2. Rerun `install.py --mistral` if the hooks are missing.
 
 ## Cloud session: "Midgard memory is not loaded"
 

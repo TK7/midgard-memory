@@ -28,9 +28,9 @@ Midgard is long-term memory for Claude Code and Mistral's Vibe. It's an Obsidian
 3. **End.** A SessionEnd hook queues a job and returns at once. A detached process sends a redacted digest of the transcript to `claude -p` and writes the thread file, replacing any checkpoint from the same session. A resumed session is dated by its latest stretch of work. Sessions with fewer than 2 prompts and no edits are skipped. Errors go to `~/.midgard/midgard.log`.
 
 ## A local Vibe session (Mistral)
-1. **Start.** The user-level `AGENTS.md` in `$VIBE_HOME` (default `~/.vibe`) imports `Memory.md`. A SessionStart hook (`midgard.py session-start --agent mistral`) adds the project's Memory.md plus recent decisions and open items, and the global Memory.md.
-2. **During.** `/skill:midgard-log [title]` writes a checkpoint.
-3. **End.** A Stop hook caches the transcript path; a SessionEnd hook queues a job. A detached process parses the Vibe `transcript.jsonl` from `$VIBE_HOME/sessions/`, sends a redacted digest to `vibe -p --stdin`, and writes the thread file with `agent: mistral`.
+1. **Start.** A `session_start` hook in `$VIBE_HOME/hooks.toml` (default `~/.vibe`) runs `midgard.py session-start --agent mistral` and adds the project's Memory.md plus recent decisions and open items, and the global Memory.md.
+2. **During.** `/midgard-log [title]` writes a checkpoint.
+3. **End.** A `session_end` hook queues a job. A detached process reads the session from `$VIBE_HOME/logs/session/unified/<id>/`, sends a redacted digest to `vibe -p`, and writes the thread file with `agent: mistral`.
 
 ## A cloud Claude Code session (Claude Code on the web)
 1. Each project repo carries the repo kit. Its SessionStart hook runs only when `CLAUDE_CODE_REMOTE=true`. It clones the vault from GitHub into `~/.midgard-vault` and loads the global memory, the project's memory and recent threads.
@@ -54,7 +54,7 @@ Midgard is long-term memory for Claude Code and Mistral's Vibe. It's an Obsidian
 
 ## Commands and skills (local agents)
 - Claude Code: `/log [title]` · `/promote [review]` · `/register-project <name>`
-- Vibe: `/skill:midgard-log [title]` · `/skill:midgard-promote [review]` · `/skill:midgard-register-project <name>`
+- Vibe: `/midgard-log [title]` · `/midgard-promote [review]` · `/midgard-register-project <name>`
 
 ## Maintenance
 `midgard.py context` · `review-data --days 7` · `archive --days 90` · `daily` · `register <project>` · `onboard <project> --repo DIR` · `install-kit --repo DIR` · `publish <file>` · `git-sync` · `review`

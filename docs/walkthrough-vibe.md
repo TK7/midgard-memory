@@ -23,7 +23,7 @@ python _system/install.py --mistral --reviews
 python _system/install.py --mistral --uninstall
 ```
 
-The Mistral installer targets `$VIBE_HOME`, defaulting to `~/.vibe`. It merges a marked hook block into `config.toml`, adds a marked block to `AGENTS.md`, and installs three owned skill directories. Rerunning it is idempotent. Existing settings and unowned skill files are preserved; uninstall removes only Midgard-owned additions and does not touch Claude or the vault.
+The Mistral installer targets `$VIBE_HOME`, defaulting to `~/.vibe`. It adds a marked block to `hooks.toml`, adds a marked block to `AGENTS.md`, and installs three owned skill directories. Rerunning it is idempotent. Existing settings and unowned skill files are preserved; uninstall removes only Midgard-owned additions and does not touch Claude, the shared `git-sync` job or the vault.
 
 If the CLI is not on `PATH`, provide its location:
 
@@ -44,7 +44,7 @@ The Claude `summary_model` value (including its `sonnet` default) is never passe
 Start Vibe in a repository with a git remote and run:
 
 ```
-/skill:midgard-register-project my-app
+/midgard-register-project my-app
 ```
 
 Or run this from the repository root:
@@ -57,22 +57,22 @@ Both update `Projects/_registry.md` and create `Projects/my-app/Memory.md` if ne
 
 ## 4. What happens during a session
 
-### SessionStart
+### Start
 
-The SessionStart hook (`midgard.py session-start --agent mistral`) works out the project from the repo's git remote and prints the Midgard context: the vault path, the project, the session id, the thread log file for checkpoints, the global `Memory.md`, the project's `Memory.md`, and the Decisions and Open items from the last 3 threads.
+The `session_start` hook (`midgard.py session-start --agent mistral`) works out the project from the repo's git remote. It adds the Midgard context to your first message: the vault path, the project, the session id, the thread log file for checkpoints, the global `Memory.md`, the project's `Memory.md`, and the Decisions and Open items from the last 3 threads.
 
 ### During the session
 
-Vibe loads the marked `AGENTS.md` block, which imports the global `Memory.md` and lists the Midgard skills. `/skill:midgard-log [title]` writes a checkpoint to the thread log; the session-end summary replaces it, so nothing is lost if you keep working.
+Vibe loads the marked `AGENTS.md` block, which lists the Midgard skills. `/midgard-log [title]` writes a checkpoint to the thread log; the session-end summary replaces it, so nothing is lost if you keep working.
 
-### Stop and SessionEnd
+### End
 
-The Stop hook (`midgard.py session-stop --agent mistral`) caches the main agent's transcript path under `~/.midgard/vibe-sessions/`. The SessionEnd hook (`midgard.py session-end --agent mistral`) finds the transcript — from the hook payload, the Stop cache, or `$VIBE_HOME/sessions/*/<session_id>/transcript.jsonl` — and queues a detached job. The job parses the Vibe `transcript.jsonl`, redacts secrets, sends the digest to `vibe -p --stdin`, and writes the thread file with `agent: mistral` in the frontmatter. Sessions with fewer than 2 prompts and no edits are skipped. Errors go to `~/.midgard/midgard.log` and never break the session.
+The `session_end` hook (`midgard.py session-end --agent mistral`) queues a detached job, which keeps running after Vibe quits. The job reads the session from `$VIBE_HOME/logs/session/unified/<session id>/`, redacts secrets, sends the digest to `vibe -p`, and writes the thread file with `agent: mistral` in the frontmatter. Sessions with fewer than 2 prompts and no edits are skipped, and Vibe doesn't run the hook after a crash or a kill. Errors go to `~/.midgard/midgard.log` and never break the session.
 
 ## 5. Weekly review
 
-`python _system/install.py --mistral --reviews` schedules `midgard.py review --agent mistral --vibe <cli>` on the configured day and time (launchd, Task Scheduler or cron). The review runs through `vibe -p` and only writes under `Reviews/`. Apply the approved items in Vibe with `/skill:midgard-promote`.
+`python _system/install.py --mistral --reviews` schedules `midgard.py review --agent mistral --vibe <cli>` on the configured day and time (launchd, Task Scheduler or cron). It gets its own `review-mistral` job, so a review scheduled for Claude is left alone; schedule reviews for one agent only unless you want both. Headless Vibe can edit files but not run commands here, so Midgard collects the review data beforehand and archives old daily notes afterwards. The review is told to write only under `Reviews/`. Apply the approved items in Vibe with `/midgard-promote`.
 
-## Verification boundary
+## What was checked
 
-The test suite covers installation, hook wiring, transcript parsing, summarizer invocation and review flags with a stubbed `vibe` binary. A live Vibe session was not run in CI.
+The integration was run with Vibe 3.2.9 on Linux against a local stand-in for the model: context loading, a file edit, the session-end summary, a resumed session, a skill, and a review. It hasn't been run on macOS or Windows, or with Mistral's own models. The automated tests replace the `vibe` CLI and use the same session format.

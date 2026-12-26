@@ -8,7 +8,6 @@ error is written to ~/.midgard/midgard.log and the hook exits 0.
 
 Subcommands
   session-start          SessionStart hook (reads hook JSON on stdin)
-  session-stop           Vibe Stop hook; caches the main transcript path
   session-end            SessionEnd hook; queues a detached summarize job
   summarize JOB          write the thread entry for a finished session
   thread-path            print a thread file path for a manual checkpoint
@@ -26,7 +25,10 @@ Subcommands
 from __future__ import annotations
 
 import argparse
+import contextlib
 import datetime as dt
+import gzip
+import io
 import json
 import os
 import platform
@@ -335,43 +337,11 @@ def cmd_session_start(args) -> None:
         return
     payload = read_hook_input()
     ctx = build_context(payload.get("cwd") or os.getcwd(), payload.get("session_id", ""), now(), args.agent)
-    print(json.dumps({"hookSpecificOutput": {"hookEventName": "SessionStart",
-                                             "additionalContext": ctx}}))
-
-
-def vibe_cache_path(sid: str) -> Path:
-    safe = re.sub(r"[^A-Za-z0-9_.-]", "_", sid or "unknown")
-    return STATE_DIR / "vibe-sessions" / f"{safe}.json"
-
-
-def cmd_session_stop(args) -> None:
-    if os.environ.get(CHILD_ENV):
-        return
-    payload = read_hook_input()
-    if payload.get("agent_id", "main") != "main" or not payload.get("transcript_path"):
-        return
-    path = vibe_cache_path(payload.get("session_id", ""))
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps({"session_id": payload.get("session_id", ""),
-                                "cwd": payload.get("cwd") or os.getcwd(),
-                                "transcript_path": payload["transcript_path"]}), encoding="utf-8")
-
-
-def vibe_transcript(payload: dict) -> Path | None:
-    candidates = [payload.get("transcript_path", "")]
-    cached = vibe_cache_path(payload.get("session_id", ""))
-    if cached.exists():
-        try:
-            saved = json.loads(cached.read_text(encoding="utf-8"))
-            payload["cwd"] = payload.get("cwd") or saved.get("cwd")
-            candidates.append(saved.get("transcript_path", ""))
-        except Exception:
-            pass
-    home = Path(os.environ.get("VIBE_HOME") or (Path.home() / ".vibe"))
-    sid = payload.get("session_id", "")
-    if sid:
-        candidates.extend(str(p) for p in sorted(home.glob(f"sessions/*/{sid}/transcript.jsonl")))
-    return next((Path(p) for p in candidates if p and Path(p).is_file()), None)
+    if args.agent == "mistral":
+        print(json.dumps({"hook_specific_output": {"additional_context": ctx}}))
+    else:
+        print(json.dumps({"hookSpecificOutput": {"hookEventName": "SessionStart",
+                                                 "additionalContext": ctx}}))
 
 
 def spawn_detached(cmd) -> None:
@@ -394,14 +364,9 @@ def cmd_session_end(args) -> None:
     if os.environ.get(CHILD_ENV):
         return
     payload = read_hook_input()
-    if args.agent == "mistral":
-        transcript = vibe_transcript(payload)
-        if transcript is None:
-            return
-        payload["transcript_path"] = str(transcript)
-        payload["agent"] = "mistral"
-    elif not payload.get("transcript_path"):
+    if not payload.get("transcript_path"):
         return
+    payload["agent"] = args.agent
     queue = STATE_DIR / "queue"
     queue.mkdir(parents=True, exist_ok=True)
     payload["ended_at"] = now().isoformat(timespec="seconds")
@@ -471,130 +436,86 @@ def finish_transcript(out: dict, raw: list) -> dict:
 
 
 def parse_transcript(path: Path) -> dict:
-    if path.name == "transcript.jsonl":
-        return parse_vibe_transcript(path)
+    if path.is_dir():
+        return parse_vibe_session(path)
     out = empty_transcript()
     raw = []   # (ts, kind, payload) so the old part of a resumed session can be dropped
     _parse_lines(path, out, raw)
     return finish_transcript(out, raw)
 
 
-def parse_vibe_ts(value):
-    if isinstance(value, str):
+def read_vibe_chunk(folder: Path, digest: str) -> list:
+    packed = folder / f"{digest}.json.gz"
+    if packed.exists():
+        return json.loads(gzip.decompress(packed.read_bytes()))
+    return json.loads((folder / f"{digest}.json").read_bytes())
+
+
+def read_vibe_history(session: Path) -> list:
+    """The conversation in a Vibe session directory ($VIBE_HOME/logs/session/unified/<id>).
+
+    CURRENT names the latest saved generation. Its manifest lists the history chunks, and the
+    journal segment holding every change since then."""
+    current = json.loads((session / "CURRENT").read_text(encoding="utf-8"))
+    if "generation" not in current:
+        raise ValueError(f"unknown Vibe session layout in {session}")
+    generation = session / "generations" / current["generation"]
+    manifest = json.loads((generation / "manifest.json").read_text(encoding="utf-8"))
+    saved = manifest["projection_state"]
+    state = json.loads((generation / saved["path"]).read_text(encoding="utf-8"))
+    entries = list(state["snapshot"]["history"]["entries"])
+    for digest in saved.get("chunks") or []:
+        entries += read_vibe_chunk(session / "chunks", digest)
+    journal = session / manifest["recovery_journal_segment"]["path"]
+    for line in journal.read_text(encoding="utf-8", errors="replace").split("\n") if journal.exists() else []:
         try:
-            value = float(value)
-        except ValueError:
-            return parse_ts(value)
-    if not isinstance(value, (int, float)) or isinstance(value, bool):
-        return None
-    try:
-        seconds = value / 1000 if abs(value) >= 100_000_000_000 else value
-        return dt.datetime.fromtimestamp(seconds, dt.timezone.utc).astimezone(TZ)
-    except (OverflowError, OSError, ValueError):
-        return None
+            record = json.loads(line)
+        except ValueError:                    # blank, or cut short by a crash
+            continue
+        for change in (record.get("payload") or {}).get("delta") or []:
+            op, changed = change.get("op"), change.get("id")
+            if op == "append_entry":
+                entries.append(change["entry"])
+            elif op == "replace_entry":
+                entries = [change["entry"] if e.get("id") == changed else e for e in entries]
+            elif op == "remove_entry":
+                entries = [e for e in entries if e.get("id") != changed]
+            elif op == "set_history_entries":
+                entries = list(change["entries"])
+    return entries
 
 
-def vibe_text(content) -> str:
-    if isinstance(content, str):
-        return content.strip()
-    if not isinstance(content, list):
-        return ""
-    parts = []
-    for part in content:
-        if isinstance(part, str):
-            parts.append(part)
-        elif isinstance(part, dict) and part.get("type") == "text" and isinstance(part.get("text"), str):
-            parts.append(part["text"])
-    return "\n".join(parts).strip()
-
-
-def vibe_origin_allowed(*objects) -> bool:
-    for obj in objects:
-        origin = obj.get("origin") if isinstance(obj, dict) else None
-        kind = origin.get("kind") if isinstance(origin, dict) else origin
-        if kind in ("injection", "system"):
-            return False
-    return True
-
-
-def parse_vibe_transcript(path: Path) -> dict:
-    """Parse a Vibe session transcript (transcript.jsonl): one JSON object per line with
-    type turn.prompt / context.append_message / context.append_loop_event, as written
-    by the Vibe CLI under $VIBE_HOME/sessions/."""
+def parse_vibe_session(session: Path) -> dict:
+    for attempt in range(3):
+        try:
+            entries = read_vibe_history(session)
+            break
+        except (OSError, ValueError):         # Vibe may be saving a new generation as it closes
+            if attempt == 2:
+                raise
+            time.sleep(1)
     out = empty_transcript()
     raw = []
-    seen_prompts = set()
-    last_ts = None
-    with open(path, encoding="utf-8", errors="replace") as f:
-        for line in f:
-            try:
-                e = json.loads(line)
-            except Exception:
-                continue
-            if not isinstance(e, dict):
-                continue
-            agent_id = e.get("agent_id", e.get("agentId"))
-            if agent_id not in (None, "", "main"):
-                continue
-            out["cwd"] = e.get("cwd") or out["cwd"]
-            out["branch"] = e.get("gitBranch") or out["branch"]
-            event_type = e.get("type")
-            if event_type not in ("turn.prompt", "context.append_message", "context.append_loop_event"):
-                continue
-
-            ts = parse_vibe_ts(e.get("time") or e.get("timestamp"))
-            if ts:
-                out["stamps"].append(ts)
-                last_ts = ts
-            ts = ts or last_ts
-
-            if event_type == "turn.prompt":
-                if not vibe_origin_allowed(e):
-                    continue
-                text = vibe_text(e.get("input") or e.get("message"))
-                normalized = re.sub(r"\s+", " ", text).strip()
-                if normalized and normalized not in seen_prompts:
-                    seen_prompts.add(normalized)
-                    raw.append((ts, "user", text))
-                continue
-
-            if event_type == "context.append_message":
-                message = e.get("message") or {}
-                role = message.get("role")
-                if role not in ("user", "assistant") or not vibe_origin_allowed(e, message):
-                    continue
-                text = vibe_text(message.get("content"))
-                if not text:
-                    continue
-                if role == "user":
-                    normalized = re.sub(r"\s+", " ", text).strip()
-                    if normalized in seen_prompts:
-                        continue
-                    seen_prompts.add(normalized)
-                    raw.append((ts, "user", text))
-                else:
-                    raw.append((ts, "vibe", text))
-                continue
-
-            event = e.get("event") or {}
-            if not vibe_origin_allowed(e, event):
-                continue
-            if event.get("type") == "content.part":
-                part = event.get("part") or {}
-                if part.get("type") == "text":
-                    text = vibe_text(part.get("text"))
-                    if text:
-                        raw.append((ts, "vibe", text))
-            elif event.get("type") == "tool.call":
-                name = event.get("name", "")
-                inp = event.get("args") or event.get("input") or {}
-                fp = inp.get("file_path") or inp.get("notebook_path") or inp.get("path")
-                if name in ("Edit", "Write", "MultiEdit", "NotebookEdit", "ApplyPatch",
-                            "edit", "write", "replace") and fp:
-                    raw.append((ts, "file", fp))
-                detail = fp or inp.get("command") or inp.get("pattern") or inp.get("url") \
-                    or inp.get("description") or ""
-                raw.append((ts, "tool", f"{name} {str(detail)[:200]}".strip()))
+    for e in entries:
+        times = [dt.datetime.fromtimestamp(e[k] / 1000, dt.timezone.utc).astimezone(TZ)
+                 for k in ("createdAt", "updatedAt") if isinstance(e.get(k), (int, float))]
+        out["stamps"] += times
+        ts = times[0] if times else None
+        if e.get("type") == "message" and e.get("role") in ("user", "assistant"):
+            text = "\n".join(part.get("text") or "" for part in e.get("content") or []
+                             if part.get("type") == "text").strip()
+            if text:
+                raw.append((ts, "user" if e["role"] == "user" else "vibe", text))
+        elif e.get("type") == "effect":
+            detail = e.get("detail") or {}
+            name = (detail.get("toolName") or detail.get("kind") or "").rpartition(".")[2]
+            inp = detail.get("input") if isinstance(detail.get("input"), dict) else {}
+            path = inp.get("file_path") or inp.get("path")
+            succeeded = ((e.get("state") or {}).get("output") or {}).get("type") == "success"
+            if name in ("write_file", "edit") and path and succeeded:
+                raw.append((ts, "file", path))
+            target = path or inp.get("command") or inp.get("url") or inp.get("query") or inp.get("description") or ""
+            raw.append((ts, "tool", f"{name} {str(target)[:200]}".strip()))
     return finish_transcript(out, raw)
 
 
@@ -672,6 +593,13 @@ def call_claude(claude, model, project, files, digest):
     return parse_claude_output(r.stdout)
 
 
+def run_vibe(vibe, model, prompt, cwd, timeout, *options):
+    """Run Vibe headless. The prompt goes in on stdin, so its length and content never hit a command line."""
+    cmd = [vibe, "-p", "--output", "text"] + (["--model", model] if model else []) + list(options)
+    return subprocess.run(cmd, input=prompt, capture_output=True, text=True, timeout=timeout, cwd=str(cwd),
+                          env={**os.environ, CHILD_ENV: "1"}, encoding="utf-8", **_no_window())
+
+
 def call_vibe(vibe, model, project, files, digest):
     vibe = vibe or shutil.which("vibe")
     if not vibe:
@@ -679,15 +607,8 @@ def call_vibe(vibe, model, project, files, digest):
         return None
     instructions = (SYSTEM / "prompts" / "summarize.md").read_text(encoding="utf-8") \
         .replace("{project}", project).replace("{files}", ", ".join(files) or "none")
-    cmd = [vibe, "-p", "--stdin", "--output-format", "text"]
-    if model:
-        cmd += ["--model", model]
-    env = dict(os.environ)
-    env[CHILD_ENV] = "1"
     try:
-        r = subprocess.run(cmd, input=instructions + "\n\nTranscript digest:\n" + digest,
-                           capture_output=True, text=True, timeout=300, cwd=tempfile.gettempdir(),
-                           env=env, encoding="utf-8", **_no_window())
+        r = run_vibe(vibe, model, instructions + "\n\nTranscript digest:\n" + digest, tempfile.gettempdir(), 300)
     except Exception as exc:
         log(f"summarize: vibe call failed: {exc}")
         return None
@@ -1052,6 +973,11 @@ def cmd_onboard(args) -> None:
 REVIEW_TOOLS = "Read,Glob,Grep,Write,Edit,Bash(python3 _system/midgard.py:*),Bash(python _system/midgard.py:*)"
 
 
+def quarterly_review_due() -> bool:
+    today = now().date()
+    return today.month in (1, 4, 7, 10) and today.day <= 7
+
+
 def cmd_review(args) -> None:
     prompt = ("You are running the scheduled Midgard memory review. The current folder is the vault root. "
               "Read _system/prompts/weekly-review.md and follow it exactly. Only write files under Reviews/; "
@@ -1061,19 +987,27 @@ def cmd_review(args) -> None:
         vibe = args.vibe or shutil.which("vibe")
         if not vibe:
             sys.exit("vibe CLI not found; pass --vibe /path/to/vibe")
-        cmd = [vibe, "-p", prompt, "--output-format", "text"]
-        if args.model:
-            cmd += ["--model", args.model]
+        # Headless Vibe refuses shell commands unless every command is approved, so run them here instead.
+        report = io.StringIO()
+        with contextlib.redirect_stdout(report):
+            days = 90 if quarterly_review_due() else 7
+            cmd_review_data(argparse.Namespace(days=days))
+        r = run_vibe(vibe, args.model,
+                     f"{prompt}\n\nYou can't run shell commands in this session. The review-data output for the last {days} days is below, and "
+                     f"the archive command runs by itself when you finish.\n\n{report.getvalue()}",
+                     VAULT, 1800, "--trust", "--approval-policy", "accept-edits")
+        if r.returncode == 0:
+            cmd_archive(argparse.Namespace(days=90))
     else:
         claude = args.claude or shutil.which("claude")
         if not claude:
             sys.exit("claude CLI not found; pass --claude /path/to/claude")
         cmd = [claude, "-p", prompt, "--model", args.model or DEFAULT_MODEL,
                "--permission-mode", "acceptEdits", "--allowedTools", REVIEW_TOOLS]
-    env = dict(os.environ)
-    env[CHILD_ENV] = "1"
-    r = subprocess.run(cmd, cwd=str(VAULT), env=env, capture_output=True, text=True,
-                       timeout=1800, encoding="utf-8", **_no_window())
+        env = dict(os.environ)
+        env[CHILD_ENV] = "1"
+        r = subprocess.run(cmd, cwd=str(VAULT), env=env, capture_output=True, text=True,
+                           timeout=1800, encoding="utf-8", **_no_window())
     log(f"review: exit {r.returncode}: {(r.stdout or r.stderr).strip()[-300:]}")
     print((r.stdout or r.stderr).strip())
     if r.returncode != 0:
@@ -1098,8 +1032,6 @@ def main() -> None:
     ap = argparse.ArgumentParser(prog="midgard")
     sub = ap.add_subparsers(dest="cmd", required=True)
     p = sub.add_parser("session-start")
-    p.add_argument("--agent", choices=("claude", "mistral"), default="claude")
-    p = sub.add_parser("session-stop")
     p.add_argument("--agent", choices=("claude", "mistral"), default="claude")
     p = sub.add_parser("session-end")
     p.add_argument("--agent", choices=("claude", "mistral"), default="claude")
@@ -1139,14 +1071,14 @@ def main() -> None:
     p.add_argument("project")
     p.add_argument("--repo", default=".")
     args = ap.parse_args()
-    handlers = {"session-start": cmd_session_start, "session-stop": cmd_session_stop,
+    handlers = {"session-start": cmd_session_start,
                 "session-end": cmd_session_end, "summarize": cmd_summarize,
                 "thread-path": cmd_thread_path, "daily": cmd_daily,
                 "register": cmd_register, "archive": cmd_archive,
                 "review-data": cmd_review_data, "context": cmd_context,
                 "publish": cmd_publish, "git-sync": cmd_git_sync,
                 "install-kit": cmd_install_kit, "onboard": cmd_onboard, "review": cmd_review}
-    if args.cmd in ("session-start", "session-stop", "session-end"):
+    if args.cmd in ("session-start", "session-end"):
         try:
             handlers[args.cmd](args)
         except Exception as exc:          # a hook must never break the host agent
