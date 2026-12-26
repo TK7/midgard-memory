@@ -5,7 +5,7 @@
 Memory and session entries live in your vault as Markdown:
 
 - your tenets and project memory, which you write and approve
-- one entry per Claude Code or Kimi Code session: a short summary, never the full transcript
+- one entry per Claude Code, Kimi Code or Vibe session: a short summary, never the full transcript
 - weekly and quarterly review proposals
 
 The vault is on your computers, plus the private GitHub repo if you use the GitHub bridge or git-only.
@@ -14,7 +14,7 @@ Local operational state remains outside the vault: `~/.midgard/midgard.log` cont
 
 ## What leaves your computer
 
-- **Session summaries.** A redacted digest of each transcript goes to the agent that ran the session through your own CLI: `claude -p` for Claude or `kimi -p --stdin` for Kimi. Midgard does not send a Claude transcript to Kimi or a Kimi transcript to Claude, and nothing goes to another Midgard-operated service.
+- **Session summaries.** A redacted digest of each transcript goes to the agent that ran the session through your own CLI: `claude -p` for Claude, `kimi -p --stdin` for Kimi or `vibe -p` for Vibe. Midgard does not send one agent's transcript to another agent's provider, and nothing goes to another Midgard-operated service.
 - **GitHub.** Only if you set up the bridge or git-only. **Keep the memory repo private.** It holds how you work and what you're building.
 
 Your chosen agent provider processes the summary digest under the same CLI/account arrangement you already use for that agent. Optional model selection changes the model requested from that provider, not the destination.

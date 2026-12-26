@@ -32,7 +32,7 @@ Every session loads Memory files, so each line has a recurring cost. Caps (200 g
 
 ## Summaries happen after the session, in the background
 
-End-of-session hooks have very little time. The hook just queues a job, and a detached process summarizes the transcript with the originating agent's CLI. Claude uses `claude -p` with hooks disabled; Kimi uses `kimi -p --stdin`, with a child-environment guard in both cases so summaries can't trigger themselves. If the call fails, a basic entry is still written. Resumed sessions are dated by their latest stretch of work.
+End-of-session hooks have very little time. The hook just queues a job, and a detached process summarizes the transcript with the originating agent's CLI. Claude uses `claude -p` with hooks disabled; Kimi uses `kimi -p --stdin` and Mistral's Vibe `vibe -p`, with a child-environment guard in every case so summaries can't trigger themselves. If the call fails, a basic entry is still written. Resumed sessions are dated by their latest stretch of work.
 
 ## Small host adapters around one shared core
 
