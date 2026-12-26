@@ -1,6 +1,6 @@
 # Quickstart
 
-About 10 minutes. You need [Claude Code](https://docs.claude.com/en/docs/claude-code/overview) or [Vibe](https://github.com/mistralai/vibe) (Mistral's CLI), [Obsidian](https://obsidian.md), Python 3.10 or newer, and git.
+About 10 minutes. You need [Claude Code](https://docs.claude.com/en/docs/claude-code/overview), Kimi Code, or [Vibe](https://github.com/mistralai/vibe) (Mistral's CLI), [Obsidian](https://obsidian.md), Python 3.10 or newer, and git. Kimi support covers the local Kimi Code CLI and Desktop app.
 
 > On Windows, use `python` wherever this guide says `python3`, and run `pip install tzdata` once so timezones work.
 
@@ -28,14 +28,19 @@ This writes `_system/config.json` and fills your settings into the vault's promp
 
 ## 3. Wire a local coding agent
 
-Use the installer for the host you want. The two modes are independent and can live on the same computer.
+Use the installer for the host you want. The modes are independent and can be installed on the same computer.
 
 ```
-python3 _system/install.py                 # Claude Code, unchanged
-python3 _system/install.py --mistral       # Vibe (Mistral)
-python3 _system/install.py --mistral --reviews
-python3 _system/install.py --mistral --uninstall
+python _system/install.py                 # Claude, unchanged
+python _system/install.py --kimi          # Kimi
+python _system/install.py --kimi --reviews
+python _system/install.py --kimi --uninstall
+python _system/install.py --mistral       # Vibe (Mistral)
+python _system/install.py --mistral --reviews
+python _system/install.py --mistral --uninstall
 ```
+
+Use `python3` instead of `python` if your Mac or Linux installation requires it. To remove only Claude's integration, use `python _system/install.py --uninstall`.
 
 ### Claude Code files
 
@@ -44,8 +49,22 @@ The default installer changes three things under `~/.claude`, backing each file 
 | File | What's added |
 | --- | --- |
 | `CLAUDE.md` | A marked block that imports the vault's `Memory.md` |
-| `settings.json` | A SessionStart hook (loads project memory) and a SessionEnd hook (writes the session entry) |
+| `settings.json` | SessionStart and SessionEnd hooks |
 | `commands/` | `/log`, `/promote`, `/register-project` |
+
+### Kimi Code files
+
+`--kimi` changes files under `$KIMI_CODE_HOME`, or `~/.kimi-code` when that variable is not set:
+
+| File | What's added |
+| --- | --- |
+| `config.toml` | A marked block containing SessionStart, Stop, and SessionEnd hooks |
+| `AGENTS.md` | A marked block with vault rules and skill names |
+| `skills/` | `midgard-log`, `midgard-promote`, and `midgard-register-project` |
+
+If Kimi is not on `PATH`, pass `--kimi-cli /path/to/kimi`. Midgard otherwise lets Kimi choose its model; pass `--kimi-model <model>` only when you want to pin one. Claude's `summary_model` default is never sent to Kimi.
+
+See the [Kimi walkthrough](walkthrough-kimi.md) for the complete hook and transcript lifecycle.
 
 ### Vibe (Mistral) files
 
@@ -71,7 +90,9 @@ From inside a project repo (it needs a git remote):
 python3 ~/Obsidian/Midgard/_system/midgard.py onboard my-app --repo .
 ```
 
-This maps the repo's remote to `my-app` in `Projects/_registry.md`, creates `Projects/my-app/Memory.md`, and adds the [repo kit](walkthrough-cloud.md#the-repo-kit) for Claude Code on the web. If you only use local Claude Code or Vibe, `midgard.py register my-app` is enough.
+This maps the repo's remote to `my-app` in `Projects/_registry.md`, creates `Projects/my-app/Memory.md`, and adds the [repo kit](walkthrough-cloud.md#the-repo-kit) for Claude Code on the web. If you only use local Claude Code, Kimi Code or Vibe, `midgard.py register my-app` is enough.
+
+In Kimi, you can instead run `/skill:midgard-register-project my-app` after starting a session in the repo.
 
 In Vibe, you can instead run `/midgard-register-project my-app` after starting a session in the repo.
 
@@ -89,4 +110,4 @@ It should name `my-app` and know its purpose. Do a small task, then exit. About 
 
 - Use more than one computer? See [sync options](sync-options.md).
 - Use Claude Code on the web? See the [cloud walkthrough](walkthrough-cloud.md).
-- Set up the weekly review: `python3 _system/install.py --reviews` for Claude or `python3 _system/install.py --mistral --reviews` for Vibe, then read the [reviews walkthrough](walkthrough-reviews.md).
+- Set up the weekly review: `python3 _system/install.py --reviews` for Claude, `python3 _system/install.py --kimi --reviews` for Kimi or `python3 _system/install.py --mistral --reviews` for Vibe, then read the [reviews walkthrough](walkthrough-reviews.md).

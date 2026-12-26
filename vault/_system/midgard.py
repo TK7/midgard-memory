@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Midgard: long-term memory for Claude Code and Mistral's Vibe, kept in an Obsidian vault.
+"""Midgard: long-term memory for Claude Code, Kimi Code and Mistral's Vibe, kept in an Obsidian vault.
 
 Lives in <vault>/_system/ and travels with the vault. Settings come from
 _system/config.json (written by `install.py --init`).
@@ -8,6 +8,7 @@ error is written to ~/.midgard/midgard.log and the hook exits 0.
 
 Subcommands
   session-start          SessionStart hook (reads hook JSON on stdin)
+  session-stop           Kimi Stop hook; caches the main agent transcript path
   session-end            SessionEnd hook; queues a detached summarize job
   summarize JOB          write the thread entry for a finished session
   thread-path            print a thread file path for a manual checkpoint
@@ -37,6 +38,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 VAULT = Path(__file__).resolve().parent.parent
@@ -313,7 +315,7 @@ def build_context(cwd, sid: str, start: dt.datetime, agent: str = "claude") -> s
          "A summary of this session is written to that thread log automatically when the session ends."),
         f"Memory.md files change only through {OWNER}'s reviews; durable rules go under Tenet candidates in the thread log.",
     ]
-    if (IS_CLOUD or agent == "mistral") and GLOBAL_MEMORY.exists():
+    if (IS_CLOUD or agent in ("kimi", "mistral")) and GLOBAL_MEMORY.exists():
         parts.append(f"\n## Global memory (Memory.md)\n{strip_frontmatter(GLOBAL_MEMORY)}")
     pm = PROJECTS / project / "Memory.md"
     if pm.exists():
@@ -344,6 +346,41 @@ def cmd_session_start(args) -> None:
                                                  "additionalContext": ctx}}))
 
 
+def kimi_cache_path(sid: str) -> Path:
+    safe = re.sub(r"[^A-Za-z0-9_.-]", "_", sid or "unknown")
+    return STATE_DIR / "kimi-sessions" / f"{safe}.json"
+
+
+def cmd_session_stop(args) -> None:
+    if os.environ.get(CHILD_ENV):
+        return
+    payload = read_hook_input()
+    if payload.get("agent_id", "main") != "main" or not payload.get("transcript_path"):
+        return
+    path = kimi_cache_path(payload.get("session_id", ""))
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"session_id": payload.get("session_id", ""),
+                                "cwd": payload.get("cwd") or os.getcwd(),
+                                "transcript_path": payload["transcript_path"]}), encoding="utf-8")
+
+
+def kimi_transcript(payload: dict) -> Path | None:
+    candidates = [payload.get("transcript_path", "")]
+    cached = kimi_cache_path(payload.get("session_id", ""))
+    if cached.exists():
+        try:
+            saved = json.loads(cached.read_text(encoding="utf-8"))
+            payload["cwd"] = payload.get("cwd") or saved.get("cwd")
+            candidates.append(saved.get("transcript_path", ""))
+        except Exception:
+            pass
+    home = Path(os.environ.get("KIMI_CODE_HOME") or (Path.home() / ".kimi-code"))
+    sid = payload.get("session_id", "")
+    if sid:
+        candidates.extend(str(p) for p in home.glob(f"sessions/*/{sid}/agents/main/wire.jsonl"))
+    return next((Path(p) for p in candidates if p and Path(p).is_file()), None)
+
+
 def spawn_detached(cmd) -> None:
     env = dict(os.environ)
     env[CHILD_ENV] = "1"
@@ -364,7 +401,13 @@ def cmd_session_end(args) -> None:
     if os.environ.get(CHILD_ENV):
         return
     payload = read_hook_input()
-    if not payload.get("transcript_path"):
+    if args.agent == "kimi":
+        transcript = kimi_transcript(payload)
+        if transcript is None:
+            return
+        payload["transcript_path"] = str(transcript)
+        payload["agent"] = "kimi"
+    elif not payload.get("transcript_path"):
         return
     payload["agent"] = args.agent
     queue = STATE_DIR / "queue"
@@ -374,7 +417,12 @@ def cmd_session_end(args) -> None:
     job = queue / f"{payload.get('session_id') or now().strftime('%Y%m%d%H%M%S')}.json"
     job.write_text(json.dumps(payload), encoding="utf-8")
     cmd = [sys.executable, str(Path(__file__).resolve()), "summarize", str(job), "--agent", args.agent]
-    if args.agent == "mistral":
+    if args.agent == "kimi":
+        if args.kimi:
+            cmd += ["--kimi", args.kimi]
+        if args.model:
+            cmd += ["--model", args.model]
+    elif args.agent == "mistral":
         if args.vibe:
             cmd += ["--vibe", args.vibe]
         if args.model:
@@ -423,7 +471,7 @@ def finish_transcript(out: dict, raw: list) -> dict:
             out["user_turns"] += 1
             out["first_user"] = out["first_user"] or payload
             out["turns"].append(("USER", payload[:4000]))
-        elif kind in ("claude", "vibe"):
+        elif kind in ("claude", "kimi", "vibe"):
             out["turns"].append((kind.upper(), payload[:2000]))
         elif kind == "file":
             if payload not in out["files"]:
@@ -438,6 +486,8 @@ def finish_transcript(out: dict, raw: list) -> dict:
 def parse_transcript(path: Path) -> dict:
     if path.is_dir():
         return parse_vibe_session(path)
+    if path.name == "wire.jsonl":
+        return parse_kimi_transcript(path)
     out = empty_transcript()
     raw = []   # (ts, kind, payload) so the old part of a resumed session can be dropped
     _parse_lines(path, out, raw)
@@ -516,6 +566,121 @@ def parse_vibe_session(session: Path) -> dict:
                 raw.append((ts, "file", path))
             target = path or inp.get("command") or inp.get("url") or inp.get("query") or inp.get("description") or ""
             raw.append((ts, "tool", f"{name} {str(target)[:200]}".strip()))
+    return finish_transcript(out, raw)
+
+
+def parse_kimi_ts(value):
+    if isinstance(value, str):
+        try:
+            value = float(value)
+        except ValueError:
+            return parse_ts(value)
+    if not isinstance(value, (int, float)) or isinstance(value, bool):
+        return None
+    try:
+        seconds = value / 1000 if abs(value) >= 100_000_000_000 else value
+        return dt.datetime.fromtimestamp(seconds, dt.timezone.utc).astimezone(TZ)
+    except (OverflowError, OSError, ValueError):
+        return None
+
+
+def kimi_text(content) -> str:
+    if isinstance(content, str):
+        return content.strip()
+    if not isinstance(content, list):
+        return ""
+    parts = []
+    for part in content:
+        if isinstance(part, str):
+            parts.append(part)
+        elif isinstance(part, dict) and part.get("type") == "text" and isinstance(part.get("text"), str):
+            parts.append(part["text"])
+    return "\n".join(parts).strip()
+
+
+def kimi_origin_allowed(*objects) -> bool:
+    for obj in objects:
+        origin = obj.get("origin") if isinstance(obj, dict) else None
+        kind = origin.get("kind") if isinstance(origin, dict) else origin
+        if kind in ("injection", "system"):
+            return False
+    return True
+
+
+def parse_kimi_transcript(path: Path) -> dict:
+    out = empty_transcript()
+    raw = []
+    seen_prompts = set()
+    last_ts = None
+    with open(path, encoding="utf-8", errors="replace") as f:
+        for line in f:
+            try:
+                e = json.loads(line)
+            except Exception:
+                continue
+            if not isinstance(e, dict):
+                continue
+            agent_id = e.get("agent_id", e.get("agentId"))
+            if agent_id not in (None, "", "main"):
+                continue
+            out["cwd"] = e.get("cwd") or out["cwd"]
+            out["branch"] = e.get("gitBranch") or out["branch"]
+            event_type = e.get("type")
+            if event_type not in ("turn.prompt", "context.append_message", "context.append_loop_event"):
+                continue
+
+            ts = parse_kimi_ts(e.get("time"))
+            if ts:
+                out["stamps"].append(ts)
+                last_ts = ts
+            ts = ts or last_ts
+
+            if event_type == "turn.prompt":
+                if not kimi_origin_allowed(e):
+                    continue
+                text = kimi_text(e.get("input"))
+                normalized = re.sub(r"\s+", " ", text).strip()
+                if normalized and normalized not in seen_prompts:
+                    seen_prompts.add(normalized)
+                    raw.append((ts, "user", text))
+                continue
+
+            if event_type == "context.append_message":
+                message = e.get("message") or {}
+                role = message.get("role")
+                if role not in ("user", "assistant") or not kimi_origin_allowed(e, message):
+                    continue
+                text = kimi_text(message.get("content"))
+                if not text:
+                    continue
+                if role == "user":
+                    normalized = re.sub(r"\s+", " ", text).strip()
+                    if normalized in seen_prompts:
+                        continue
+                    seen_prompts.add(normalized)
+                    raw.append((ts, "user", text))
+                else:
+                    raw.append((ts, "kimi", text))
+                continue
+
+            event = e.get("event") or {}
+            if not kimi_origin_allowed(e, event):
+                continue
+            if event.get("type") == "content.part":
+                part = event.get("part") or {}
+                if part.get("type") == "text":
+                    text = kimi_text(part.get("text"))
+                    if text:
+                        raw.append((ts, "kimi", text))
+            elif event.get("type") == "tool.call":
+                name = event.get("name", "")
+                inp = event.get("args") or {}
+                fp = inp.get("file_path") or inp.get("notebook_path") or inp.get("path")
+                if name in ("Edit", "Write", "MultiEdit", "NotebookEdit", "ApplyPatch") and fp:
+                    raw.append((ts, "file", fp))
+                detail = fp or inp.get("command") or inp.get("pattern") or inp.get("url") \
+                    or inp.get("description") or ""
+                raw.append((ts, "tool", f"{name} {str(detail)[:200]}".strip()))
     return finish_transcript(out, raw)
 
 
@@ -618,6 +783,31 @@ def call_vibe(vibe, model, project, files, digest):
     return parse_vibe_output(r.stdout)
 
 
+def call_kimi(kimi, model, project, files, digest):
+    kimi = kimi or shutil.which("kimi")
+    if not kimi:
+        log("summarize: kimi CLI not found")
+        return None
+    instructions = (SYSTEM / "prompts" / "summarize.md").read_text(encoding="utf-8") \
+        .replace("{project}", project).replace("{files}", ", ".join(files) or "none")
+    cmd = [kimi, "-p", "--stdin", "--output-format", "text"]
+    if model:
+        cmd += ["--model", model]
+    env = dict(os.environ)
+    env[CHILD_ENV] = "1"
+    try:
+        r = subprocess.run(cmd, input=instructions + "\n\nTranscript digest:\n" + digest,
+                           capture_output=True, text=True, timeout=300, cwd=tempfile.gettempdir(),
+                           env=env, encoding="utf-8", **_no_window())
+    except Exception as exc:
+        log(f"summarize: kimi call failed: {exc}")
+        return None
+    if r.returncode != 0:
+        log(f"summarize: kimi exit {r.returncode}: {r.stderr.strip()[:300]}")
+        return None
+    return parse_kimi_output(r.stdout)
+
+
 def parse_claude_output(out: str):
     title = re.search(r"^TITLE:\s*(.+)$", out, re.M)
     slug = re.search(r"^SLUG:\s*(.+)$", out, re.M)
@@ -634,6 +824,10 @@ def parse_claude_output(out: str):
 
 
 def parse_vibe_output(out: str):
+    return parse_kimi_output(out)
+
+
+def parse_kimi_output(out: str):
     normalized = re.sub(r"(?m)^•\s?", "", out)
     return parse_claude_output(normalized)
 
@@ -680,7 +874,9 @@ def cmd_summarize(args) -> None:
         branch = data["branch"] or (repo_branch(cwd) if cwd else "")
         agent = args.agent or payload.get("agent") or "claude"
         digest = build_digest(data["turns"])
-        if agent == "mistral":
+        if agent == "kimi":
+            result = call_kimi(args.kimi, args.model, project, data["files"], digest)
+        elif agent == "mistral":
             result = call_vibe(args.vibe, args.model, project, data["files"], digest)
         else:
             result = call_claude(args.claude, args.model or DEFAULT_MODEL, project, data["files"], digest)
@@ -983,7 +1179,14 @@ def cmd_review(args) -> None:
               "Read _system/prompts/weekly-review.md and follow it exactly. Only write files under Reviews/; "
               "the archive command may move old daily notes. Never edit any Memory.md, "
               "Archive/retired-tenets.md or thread file.")
-    if args.agent == "mistral":
+    if args.agent == "kimi":
+        kimi = args.kimi or shutil.which("kimi")
+        if not kimi:
+            sys.exit("kimi CLI not found; pass --kimi /path/to/kimi")
+        cmd = [kimi, "-p", prompt, "--output-format", "text"]
+        if args.model:
+            cmd += ["--model", args.model]
+    elif args.agent == "mistral":
         vibe = args.vibe or shutil.which("vibe")
         if not vibe:
             sys.exit("vibe CLI not found; pass --vibe /path/to/vibe")
@@ -1004,6 +1207,7 @@ def cmd_review(args) -> None:
             sys.exit("claude CLI not found; pass --claude /path/to/claude")
         cmd = [claude, "-p", prompt, "--model", args.model or DEFAULT_MODEL,
                "--permission-mode", "acceptEdits", "--allowedTools", REVIEW_TOOLS]
+    if args.agent != "mistral":
         env = dict(os.environ)
         env[CHILD_ENV] = "1"
         r = subprocess.run(cmd, cwd=str(VAULT), env=env, capture_output=True, text=True,
@@ -1032,16 +1236,20 @@ def main() -> None:
     ap = argparse.ArgumentParser(prog="midgard")
     sub = ap.add_subparsers(dest="cmd", required=True)
     p = sub.add_parser("session-start")
-    p.add_argument("--agent", choices=("claude", "mistral"), default="claude")
+    p.add_argument("--agent", choices=("claude", "kimi", "mistral"), default="claude")
+    p = sub.add_parser("session-stop")
+    p.add_argument("--agent", choices=("claude", "kimi"), default="claude")
     p = sub.add_parser("session-end")
-    p.add_argument("--agent", choices=("claude", "mistral"), default="claude")
+    p.add_argument("--agent", choices=("claude", "kimi", "mistral"), default="claude")
     p.add_argument("--claude")
+    p.add_argument("--kimi")
     p.add_argument("--vibe")
     p.add_argument("--model")
     p = sub.add_parser("summarize")
     p.add_argument("job")
-    p.add_argument("--agent", choices=("claude", "mistral"))
+    p.add_argument("--agent", choices=("claude", "kimi", "mistral"))
     p.add_argument("--claude")
+    p.add_argument("--kimi")
     p.add_argument("--vibe")
     p.add_argument("--model")
     p = sub.add_parser("thread-path")
@@ -1061,8 +1269,9 @@ def main() -> None:
     p.add_argument("file")
     sub.add_parser("git-sync")
     p = sub.add_parser("review")
-    p.add_argument("--agent", choices=("claude", "mistral"), default="claude")
+    p.add_argument("--agent", choices=("claude", "kimi", "mistral"), default="claude")
     p.add_argument("--claude")
+    p.add_argument("--kimi")
     p.add_argument("--vibe")
     p.add_argument("--model")
     p = sub.add_parser("install-kit")
@@ -1071,14 +1280,14 @@ def main() -> None:
     p.add_argument("project")
     p.add_argument("--repo", default=".")
     args = ap.parse_args()
-    handlers = {"session-start": cmd_session_start,
+    handlers = {"session-start": cmd_session_start, "session-stop": cmd_session_stop,
                 "session-end": cmd_session_end, "summarize": cmd_summarize,
                 "thread-path": cmd_thread_path, "daily": cmd_daily,
                 "register": cmd_register, "archive": cmd_archive,
                 "review-data": cmd_review_data, "context": cmd_context,
                 "publish": cmd_publish, "git-sync": cmd_git_sync,
                 "install-kit": cmd_install_kit, "onboard": cmd_onboard, "review": cmd_review}
-    if args.cmd in ("session-start", "session-end"):
+    if args.cmd in ("session-start", "session-stop", "session-end"):
         try:
             handlers[args.cmd](args)
         except Exception as exc:          # a hook must never break the host agent

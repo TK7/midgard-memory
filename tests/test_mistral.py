@@ -265,3 +265,19 @@ def test_mistral_review_has_its_own_job(env):
     env.init()
     assert scheduled(env, "--mistral", "--reviews", "--vibe-cli", "vibe-bin") == ["schedule review-mistral"]
     assert scheduled(env, "--reviews", "--claude", "claude-bin") == ["schedule review"]
+
+
+def test_kimi_and_mistral_installs_run_one_at_a_time(env):
+    env.init()
+    r = env.install("--kimi", "--mistral", check=False)
+    assert r.returncode != 0 and "one at a time" in r.stderr
+
+
+def test_vibe_session_is_read_again_while_vibe_is_saving(env, monkeypatch):
+    env.init()
+    m = load_module(env)
+    session = env.vibe_session("busy", [vibe_message("user", "Fix login", 1772431200000)])
+    current = (session / "CURRENT").read_text()
+    (session / "CURRENT").write_text("")                      # half-written
+    monkeypatch.setattr("time.sleep", lambda _s: (session / "CURRENT").write_text(current))
+    assert m.parse_transcript(session)["first_user"] == "Fix login"
