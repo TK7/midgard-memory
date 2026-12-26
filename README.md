@@ -1,8 +1,8 @@
 # Midgard
 
-**Long-term memory for Claude Code, kept in an Obsidian vault you own.**
+**Long-term memory for Claude Code and local Codex, kept in an Obsidian vault you own.**
 
-Every Claude Code session starts from zero. Midgard gives each session the context it needs: your standing preferences, what this project is and how it's built, and what was decided and left open last time. Every session also leaves a short, readable entry behind. It's all plain Markdown in an Obsidian vault, so you can read it, edit it, search it and keep it forever.
+Midgard gives coding sessions your standing preferences, project context, and recent decisions and open items. Eligible sessions leave a short Markdown entry in the same Obsidian vault.
 
 ```
                     ┌──────────────── Obsidian vault ("Midgard") ────────────────┐
@@ -10,8 +10,8 @@ Every Claude Code session starts from zero. Midgard gives each session the conte
    hook loads:      │ Projects/<name>/Memory.md   this project's purpose & rules │
                     │ Daily/…                 last 3 threads: decisions, open items│
                     └──────────────────────────────────────────────────────────────┘
- session ends   ──▶  a summary is written to Daily/2026-03-02/1416-app-login-fix.md
-                     and embedded in that day's note
+ session ends   ──▶  a summary is written to Daily/2026-03-02/<project>-<client>-<session>.md
+                     and picked up by the daily index
  every week     ──▶  a review proposes which tenet candidates become tenets;
                      you tick boxes, `/promote` applies them
 ```
@@ -19,13 +19,13 @@ Every Claude Code session starts from zero. Midgard gives each session the conte
 ## What you get
 
 - **Session memory with no copy-pasting.** A SessionStart hook loads the global tenets, the current project's memory, and recent decisions and open items. The project is detected from the repo's git remote.
-- **An automatic log of every session.** When a session ends, a detached process summarizes it with `claude -p` into Goal / Done / Decisions / Open items / Files touched / Tenet candidates. Common secret formats are redacted first.
-- **One file per session.** Two computers, or ten cloud sessions, never write the same file, so nothing conflicts. Each day's note embeds that day's sessions.
+- **Automatic session logs.** When an eligible session ends, a detached process summarizes it with `claude -p` or `codex exec` into Goal / Done / Decisions / Open items / Files touched / Tenet candidates. Common secret formats are redacted first.
+- **One file per session.** Claude Code and Codex can checkpoint in parallel using separate files. The designated index computer builds each day's thread list in a generated file that the daily note embeds.
 - **Curated, not bloated.** Claude never edits your Memory files on its own. It proposes tenet candidates, a weekly review turns them into checkboxes, and you approve what sticks. A quarterly review looks for contradictions, unused tenets and duplicates. Files have line caps.
 - **Works with Claude Code on the web.** A small kit in each repo lets cloud sessions clone the vault from a private GitHub repo, load it, and push their entries back. One computer syncs the vault with GitHub every 5 minutes.
 - **Plain files, standard library.** Python 3.10+, no dependencies. The test suite runs on macOS, Windows and Linux.
 
-## Quick start
+## Quick start with Claude Code
 
 1. Copy the `vault/` folder from this repo to where you keep Obsidian vaults, and open it in Obsidian.
 2. In a terminal, from the vault folder:
@@ -38,12 +38,17 @@ Every Claude Code session starts from zero. Midgard gives each session the conte
 
 Full guide: **[docs/quickstart.md](docs/quickstart.md)**
 
+For Codex on the computer that holds your vault, see the [local Codex walkthrough](docs/walkthrough-codex.md). You can point a checkout of Midgard at an existing vault while keeping its scripts in place.
+
+Choose one computer to [maintain the daily index](docs/sync-options.md#daily-index-ownership). Session logging works as soon as the hooks are installed. The index computer makes the sessions visible in the day's note.
+
 ## Docs
 
 | | |
 | --- | --- |
 | [Quickstart](docs/quickstart.md) | Install in about 10 minutes |
 | [Walkthrough: local Claude Code](docs/walkthrough-local.md) | Mac, Windows, Linux: hooks, `/log`, what a session leaves behind |
+| [Walkthrough: local Codex](docs/walkthrough-codex.md) | Connect the Codex CLI or desktop app to a new or existing vault |
 | [Walkthrough: Claude Code on the web](docs/walkthrough-cloud.md) | The GitHub bridge and the repo kit |
 | [Walkthrough: reviews and `/promote`](docs/walkthrough-reviews.md) | Turning tenet candidates into tenets |
 | [Walkthrough: adding projects](docs/walkthrough-projects.md) | `onboard`, the registry, project memory |

@@ -9,5 +9,6 @@
   "review_day": "sunday",
   "review_time": "18:40",
   "git_dir": "~/.midgard/git",
-  "sync_host": ""
+  "sync_host": "",
+  "daily_index_host": ""
 }

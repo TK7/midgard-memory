@@ -1,4 +1,4 @@
-You are writing one entry in {{OWNER}}'s Midgard memory log. The input is a digest of a finished Claude Code session: USER and CLAUDE turns plus TOOL calls. Project: {project}. Files edited (from tool calls): {files}.
+You are writing one entry in {{OWNER}}'s Midgard memory log. The input is a digest of a finished coding session with user and assistant turns and any available tool activity. Project: {project}. Files edited (from tool calls): {files}.
 
 Output exactly this shape and nothing else:
 

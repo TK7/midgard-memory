@@ -28,7 +28,7 @@ This:
 - records this computer as `sync_host` in the config
 - schedules `midgard.py git-sync` every 5 minutes (launchd on macOS, Task Scheduler on Windows, cron on Linux)
 
-Each sync commits local changes, pulls entries from cloud sessions, rebuilds the affected daily notes and pushes. Only the sync computer does this. Others that see the same synced folder skip it, and the installer refuses a second sync computer unless you pass `--force` to move the job.
+Each sync commits local changes, pulls entries from cloud sessions, builds the daily indexes and pushes. Daily notes embed a separate generated file, so new threads leave handwritten notes in place. The sync computer owns the index unless you designate another computer. [Daily index ownership](sync-options.md#daily-index-ownership)
 
 Git needs to be able to push. If the first push fails, sign git in to GitHub, for example with `gh auth setup-git`, and rerun.
 
@@ -61,7 +61,7 @@ You can do all of this from a cloud session too, with no local clone. Start a se
    ```
    python3 ~/.midgard-vault/_system/midgard.py publish <file>
    ```
-   `publish` commits the one file and pushes, retrying if another session pushed first.
+   `publish` commits the one file from a temporary worktree, retries if another session pushed first, and verifies the note at the remote. The original checkpoint is available locally if a publish fails.
 3. Within about 5 minutes, the sync computer pulls the entry and it appears in Obsidian.
 
 ## If the clone fails

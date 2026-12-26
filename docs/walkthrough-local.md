@@ -33,7 +33,7 @@ Claude Code gives end-of-session hooks only about 1.5 seconds, so the **SessionE
 2. Skips sessions with fewer than 2 prompts and no file edits.
 3. Redacts common secret formats (API keys, tokens, JWTs, `PASSWORD=` style assignments).
 4. Asks `claude -p` (hooks disabled for that run) for a short entry: Goal, Done, Decisions, Open items, Files touched, Tenet candidates.
-5. Writes `Daily/YYYY-MM-DD/HHMM-<project>-<slug>.md` and embeds it in `Daily/YYYY-MM-DD.md`.
+5. Writes `Daily/YYYY-MM-DD/<project>-claude-<session>.md`. The [index computer](sync-options.md#daily-index-ownership) picks up the entry and lists it in the day's note.
 
 If the `claude` call fails, a basic entry is written from the transcript instead, so the session is never lost. Errors go to `~/.midgard/midgard.log`.
 

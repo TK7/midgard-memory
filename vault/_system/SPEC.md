@@ -3,7 +3,7 @@ type: spec
 ---
 # Midgard — how this vault works
 
-Midgard is long-term memory for Claude Code. It's an Obsidian vault holding global tenets, per-project memory and a log of every Claude session. Claude reads it at the start of a session and adds to it at the end. Full docs: https://github.com/TK7/midgard-memory
+Midgard is long-term memory for Claude Code and Codex. The Obsidian vault holds global tenets, project memory and session logs. Full docs: https://github.com/TK7/midgard-memory
 
 ## What lives where
 - **This vault**: Claude's memory. Global tenets, per-project memory, one file per session ("thread"), and weekly reviews.
@@ -16,8 +16,9 @@ Midgard is long-term memory for Claude Code. It's an Obsidian vault holding glob
 | `Memory.md` | Global tenets: preferences that hold for every new project. Cap 200 lines (`global_cap`). |
 | `Projects/_registry.md` | Git remote → project map. Unlisted repos log under `_general`. |
 | `Projects/<name>/Memory.md` | Purpose, tenets, architecture snapshot, links, glossary. Cap 150 lines (`project_cap`). |
-| `Daily/YYYY-MM-DD.md` | The day's note; embeds each thread under `## Threads`. |
-| `Daily/YYYY-MM-DD/HHMM-<project>-<slug>.md` | One file per thread, so parallel sessions never write the same file. |
+| `Daily/YYYY-MM-DD.md` | The day's handwritten note with an embed for the generated index. |
+| `Daily/_indexes/YYYY-MM-DD.md` | One generated thread list per day, maintained by the index computer. |
+| `Daily/YYYY-MM-DD/<project>-<client>-<session>.md` | One file per session, updated by its checkpoints and summary. |
 | `Reviews/` | Weekly (`YYYY-Www`) and quarterly (`YYYY-Qn`) proposals with checkboxes. |
 | `Archive/` | Daily notes older than 90 days, and `retired-tenets.md`. |
 | `_system/` | This spec, `config.json`, `midgard.py`, `install.py`, templates, prompts, commands, repo kit. |
@@ -25,16 +26,16 @@ Midgard is long-term memory for Claude Code. It's an Obsidian vault holding glob
 ## A local Claude Code session
 1. **Start.** The user-level CLAUDE.md imports `Memory.md`. A SessionStart hook works out the project from the repo's git remote, then adds that project's Memory.md plus the Decisions and Open items from its last 3 threads.
 2. **During.** `/log [title]` writes a checkpoint.
-3. **End.** A SessionEnd hook queues a job and returns at once. A detached process sends a redacted digest of the transcript to `claude -p` and writes the thread file, replacing any checkpoint from the same session. A resumed session is dated by its latest stretch of work. Sessions with fewer than 2 prompts and no edits are skipped. Errors go to `~/.midgard/midgard.log`.
+3. **End.** A SessionEnd hook queues a job. A detached process sends a redacted digest of the transcript to `claude -p` for Claude Code or `codex exec` for Codex and updates the session's thread file. Sessions with fewer than 2 prompts, no edits and no earlier checkpoint are skipped. Errors go to `~/.midgard/midgard.log`.
 
 ## A cloud Claude Code session (Claude Code on the web)
 1. Each project repo carries the repo kit. Its SessionStart hook runs only when `CLAUDE_CODE_REMOTE=true`. It clones the vault from GitHub into `~/.midgard-vault` and loads the global memory, the project's memory and recent threads.
 2. The repo's CLAUDE.md asks Claude to write the thread entry before its final message for each task, then run `midgard.py publish <file>`. A cloud sandbox can stop without warning, so there's no end-of-session hook in the cloud.
 
 ## Keeping copies in step
-- **GitHub bridge**: exactly one computer, `sync_host` in config, runs `midgard.py git-sync` every 5 minutes. It commits local changes, pulls cloud entries, rebuilds daily notes and pushes. Its git data lives outside the vault (`git_dir`), so no sync service ever touches it.
-- **Git-only**: every computer's vault is its own clone, and each one runs `git-sync`.
-- Cloud sessions only add thread files and never edit daily notes or Memory.md, so parallel pushes don't conflict.
+- **GitHub bridge**: `sync_host` runs `midgard.py git-sync` every five minutes. It commits local changes, pulls entries, generates daily indexes and pushes. The bridge keeps its Git data outside the vault (`git_dir`).
+- **Git-only**: every computer syncs its own clone. Set `daily_index_host` on one computer using `install.py --git-only --daily-index`.
+- Claude Code and Codex write and publish their own thread path. The index computer assembles daily lists from the available threads.
 
 ## Tenets
 - **Global**: preferences that stay the same for every new project.
