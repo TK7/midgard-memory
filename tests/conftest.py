@@ -51,6 +51,15 @@ class Env:
             raise AssertionError(f"install {args} failed:\n{r.stdout}\n{r.stderr}")
         return r
 
+    def kimi(self, *args, check=True):
+        r = subprocess.run([sys.executable, str(self.vault / "_system" / "install.py"), "--kimi", *args,
+                            "--kimi-dir", str(self.home / ".kimi-code"), "--no-schedule"],
+                           env=self.env, capture_output=True, text=True, encoding="utf-8",
+                           stdin=subprocess.DEVNULL, cwd=str(self.tmp))
+        if check and r.returncode != 0:
+            raise AssertionError(f"install --kimi {args} failed:\n{r.stdout}\n{r.stderr}")
+        return r
+
     def init(self, repo="alex/midgard"):
         return self.install("--init", "--owner", "Alex", "--memory-repo", repo, "--timezone", "UTC")
 
@@ -75,6 +84,14 @@ class Env:
     def transcript(self, entries) -> Path:
         p = self.tmp / f"t{time.time_ns()}.jsonl"
         p.write_text("\n".join(json.dumps(e) for e in entries))
+        return p
+
+    def kimi_wire(self, session_id, records) -> Path:
+        p = (self.home / ".kimi-code" / "sessions" / "wd_test" / session_id /
+             "agents" / "main" / "wire.jsonl")
+        p.parent.mkdir(parents=True, exist_ok=True)
+        entries = [{"type": "metadata", "protocol_version": "1.5", "created_at": 1760000000000}, *records]
+        p.write_text("\n".join(json.dumps(e) for e in entries), encoding="utf-8")
         return p
 
     def wait_for(self, pattern: str, timeout=20):
@@ -105,3 +122,8 @@ def edit(path, ts):
     return {"type": "assistant", "timestamp": ts,
             "message": {"role": "assistant", "content": [{"type": "tool_use", "name": "Edit",
                                                           "input": {"file_path": path}}]}}
+
+
+def kimi_prompt(text, ts):
+    return {"type": "turn.prompt", "time": ts,
+            "input": [{"type": "text", "text": text}], "origin": {"kind": "user"}}

@@ -32,7 +32,15 @@ Every session loads Memory files, so each line has a recurring cost. Caps (200 g
 
 ## Summaries happen after the session, in the background
 
-The end hook queues a job. A detached process summarizes the transcript with `claude -p` or `codex exec`, with hooks disabled for the summarizer. If the call fails, a basic entry is still written. Resumed sessions are dated by their latest stretch of work: resuming on a later day moves the entry to that day.
+End-of-session hooks have very little time. The hook just queues a job, and a detached process summarizes the transcript with the originating agent's CLI. Claude uses `claude -p` and Codex uses `codex exec`, both with hooks disabled; Kimi uses `kimi -p --stdin`, with a child-environment guard, so summaries can't trigger themselves. If the call fails, a basic entry is still written. Resumed sessions are dated by their latest stretch of work: resuming on a later day moves the entry to that day.
+
+## Small host adapters around one shared core
+
+Claude and Kimi have different configuration and transcript formats, but the memory system should not fork. The installer therefore has independent host adapters: Claude keeps JSON settings and command files, while Kimi gets a marked TOML block, `AGENTS.md`, and directory-form skills. Both use the same registry, thread schema, redaction, daily notes, reviews, and GitHub bridge.
+
+Kimi supplies `transcript_path` on Stop rather than documenting it for SessionEnd, so Midgard caches the main agent's path and ignores subagent events. SessionEnd can fall back to the official `agents/main/wire.jsonl` layout. A dedicated wire parser keeps visible conversation and tool activity while dropping reasoning, injected messages, bookkeeping, and subagent records. Both parsers share finalization, including the latest-work window.
+
+Model selection stays host-specific. Claude retains its configured `sonnet` default; Kimi receives `--model` only when the owner explicitly sets one. Remote Kimi targets are out of scope because the hooks run on the local carrier, not inside the remote target.
 
 ## Cloud sessions log as they go
 
