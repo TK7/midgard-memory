@@ -3,19 +3,21 @@
 
     python3 install.py --init           first time only: owner name, memory repo, timezone
     python3 install.py                  wire Claude Code on this computer to the vault
+    python3 install.py --target all     wire Claude Code, Gemini CLI, and Antigravity
+    python3 install.py --target gemini,antigravity   wire specific agents only
     python3 install.py --git-sync URL   make this the one computer that syncs the vault with
                                         GitHub every 5 minutes (vault in a synced folder)
     python3 install.py --git-only       the vault is itself a git clone: sync it every 5 minutes
-    python3 install.py --reviews        run the weekly review on a schedule with `claude -p`
+    python3 install.py --reviews        run the weekly review on a schedule via configured backend
     python3 install.py --dry-run        show what would change
     python3 install.py --uninstall      remove everything this script added on this computer
 
 On Windows use `python` instead of `python3`.
 
-It touches three things in ~/.claude, backing each up first:
-  CLAUDE.md      a marked block that imports the vault's Memory.md
-  settings.json  SessionStart and SessionEnd hooks that run _system/midgard.py
-  commands/      /log, /promote and /register-project
+Targets:
+  claude       ~/.claude/CLAUDE.md, settings.json hooks, commands/*.md
+  gemini       ~/.gemini/GEMINI.md, settings.json hooks, commands/*.toml
+  antigravity  ~/.gemini/config/plugins/midgard/ (plugin.json, hooks.json, rules/AGENTS.md, skills/)
 """
 from __future__ import annotations
 
@@ -39,6 +41,7 @@ DEFAULT_CONFIG = {
     "owner_name": "",
     "memory_repo": "",
     "timezone": "",
+    "summary_backend": "auto",
     "summary_model": "sonnet",
     "global_cap": 200,
     "project_cap": 150,
@@ -49,6 +52,7 @@ DEFAULT_CONFIG = {
     "sync_host": "",
 }
 PLACEHOLDERS = ("{{OWNER}}", "{{MEMORY_REPO}}")
+VALID_TARGETS = ("claude", "gemini", "antigravity")
 
 
 def load_config() -> dict:
@@ -172,6 +176,195 @@ def update_commands(claude_dir: Path, dry: bool, remove: bool) -> None:
         write(dest, text, dry, posix(dest))
 
 
+def _parse_command_md(src: Path) -> tuple[dict, str]:
+    text = (src.read_text(encoding="utf-8")
+            .replace("{{VAULT}}", posix(VAULT))
+            .replace("{{PYTHON}}", posix(sys.executable)))
+    meta, body = {}, text
+    if text.startswith("---"):
+        end = text.find("\n---", 3)
+        if end != -1:
+            for line in text[3:end].splitlines():
+                if ":" in line:
+                    k, v = line.split(":", 1)
+                    meta[k.strip()] = v.strip().strip('"\'')
+            body = text[end + 4:].lstrip("\n")
+    return meta, body
+
+
+def _toml_escape(text: str) -> str:
+    return text.replace("\\", "\\\\").replace('"', '\\"')
+
+
+# ---------------------------------------------------------------- Gemini CLI
+
+def gemini_md_block() -> str:
+    return (f"{START}\n"
+            "## Midgard memory\n"
+            f"Global tenets, always loaded:\n@{posix(VAULT)}/Memory.md\n\n"
+            f"The Midgard vault at {posix(VAULT)} holds per-project memory and daily thread logs. "
+            "A SessionStart hook adds the current project's Memory.md plus recent decisions and open items. "
+            f"Memory.md files change only through {owner()}'s weekly and quarterly reviews: "
+            "durable rules go under Tenet candidates in the thread log instead.\n"
+            f"{END}")
+
+
+def update_gemini_md(gemini_dir: Path, dry: bool, remove: bool) -> None:
+    path = gemini_dir / "GEMINI.md"
+    text = path.read_text(encoding="utf-8") if path.exists() else ""
+    text = strip_block(text)
+    if not remove:
+        text = (text.rstrip() + "\n\n" if text.strip() else "") + gemini_md_block() + "\n"
+    write(path, text, dry, posix(path))
+
+
+def update_gemini_settings(gemini_dir: Path, backend: str, cli, model: str, dry: bool, remove: bool) -> None:
+    path = gemini_dir / "settings.json"
+    try:
+        settings = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+    except json.JSONDecodeError as exc:
+        sys.exit(f"{path} is not valid JSON ({exc}); fix it and rerun.")
+    hooks = settings.setdefault("hooks", {})
+    py = q(sys.executable)
+    end_cmd = f"{py} {q(SCRIPT)} session-end --agent gemini --backend {backend}"
+    if model and backend == "claude":
+        end_cmd += f" --model {model}"
+    elif model and backend != "auto":
+        end_cmd += f" --model {model}"
+    if cli:
+        end_cmd += f" --cli {q(cli)}"
+    ours = {
+        "SessionStart": {
+            "matcher": "startup|resume|clear",
+            "hooks": [{
+                "name": "midgard-session-start",
+                "type": "command",
+                "timeout": 15000,
+                "command": f"{py} {q(SCRIPT)} session-start --agent gemini",
+            }],
+        },
+        "SessionEnd": {
+            "hooks": [{
+                "name": "midgard-session-end",
+                "type": "command",
+                "command": end_cmd,
+            }],
+        },
+    }
+    for event, group in ours.items():
+        groups = [g for g in hooks.get(event, []) if not is_ours(g)]
+        if not remove:
+            groups.append(group)
+        if groups:
+            hooks[event] = groups
+        else:
+            hooks.pop(event, None)
+    if not hooks:
+        settings.pop("hooks", None)
+    write(path, json.dumps(settings, indent=2) + "\n", dry, posix(path))
+
+
+def update_gemini_commands(gemini_dir: Path, dry: bool, remove: bool) -> None:
+    dest_dir = gemini_dir / "commands"
+    for src in sorted((SYSTEM / "commands").glob("*.md")):
+        dest = dest_dir / f"{src.stem}.toml"
+        existing = dest.read_text(encoding="utf-8") if dest.exists() else None
+        if existing is not None and MARKER not in existing:
+            print(f"  skipped    {posix(dest)} (exists and isn't Midgard's; rename it and rerun)")
+            continue
+        if remove:
+            if existing is not None:
+                print(f"  {'would remove' if dry else 'removed'}  {posix(dest)}")
+                if not dry:
+                    dest.unlink()
+            continue
+        meta, body = _parse_command_md(src)
+        prompt_body = body.replace("$ARGUMENTS", "{{args}}").replace('"""', '\\"\\"\\"').strip()
+        desc = _toml_escape(meta.get("description", f"Midgard {src.stem} command"))
+        toml = f'# midgard\ndescription = "{desc}"\nprompt = """\n{prompt_body}\n"""\n'
+        write(dest, toml, dry, posix(dest))
+
+
+# ---------------------------------------------------------------- Antigravity plugin
+
+def antigravity_agents_md() -> str:
+    return (
+        f"{START}\n"
+        "# Midgard memory\n\n"
+        f"Global tenets (always loaded):\n@[Midgard Global Memory]({posix(VAULT)}/Memory.md)\n\n"
+        f"The Midgard vault at `{posix(VAULT)}` holds per-project memory and daily thread logs. "
+        "A `SessionStart` hook loads the current project's `Memory.md` plus recent decisions and open items.\n\n"
+        "## Logging rules (explicit / end-of-task)\n"
+        "- Write or update this session's thread log when asked to log (use the `midgard-log` skill) "
+        "or at the end of a substantial task.\n"
+        f"- Follow `{posix(VAULT)}/_system/templates/thread.md`, set `agent: antigravity` and "
+        "`logged_by: manual` (or `logged_by: cloud` in remote sessions).\n"
+        f"- Locally, refresh today's daily note with `\"{posix(sys.executable)}\" \"{posix(SCRIPT)}\" daily`. "
+        "In cloud/remote sessions, never edit `Daily/YYYY-MM-DD.md` — run `publish <file>` instead.\n"
+        f"- Never edit any `Memory.md` directly. Durable rules go under `Tenet candidates` for {owner()}'s reviews.\n"
+        "- Secret names are fine; secret values never go in the vault.\n"
+        f"{END}\n"
+    )
+
+
+def update_antigravity_plugin(antigravity_dir: Path, dry: bool, remove: bool) -> None:
+    plugin_dir = antigravity_dir / "plugins" / "midgard"
+    if remove:
+        if plugin_dir.exists():
+            manifest = plugin_dir / "plugin.json"
+            if manifest.exists() and MARKER in manifest.read_text(encoding="utf-8"):
+                print(f"  {'would remove' if dry else 'removed'}  {posix(plugin_dir)}")
+                if not dry:
+                    shutil.rmtree(plugin_dir)
+            else:
+                print(f"  skipped    {posix(plugin_dir)} (exists and isn't Midgard's)")
+        return
+
+    manifest = {
+        "name": "midgard",
+        "description": "Midgard long-term memory vault integration (Obsidian)",
+    }
+    write(plugin_dir / "plugin.json", json.dumps(manifest, indent=2) + "\n", dry,
+          posix(plugin_dir / "plugin.json"))
+
+    py = q(sys.executable)
+    hooks = {
+        "midgard": {
+            "SessionStart": [
+                {
+                    "type": "command",
+                    "timeout": 15,
+                    "command": f"{py} {q(SCRIPT)} session-start --agent antigravity",
+                }
+            ]
+        }
+    }
+    write(plugin_dir / "hooks.json", json.dumps(hooks, indent=2) + "\n", dry,
+          posix(plugin_dir / "hooks.json"))
+
+    write(plugin_dir / "rules" / "AGENTS.md", antigravity_agents_md(), dry,
+          posix(plugin_dir / "rules" / "AGENTS.md"))
+
+    for src in sorted((SYSTEM / "commands").glob("*.md")):
+        meta, body = _parse_command_md(src)
+        skill_name = f"midgard-{src.stem}"
+        desc = meta.get("description", f"Midgard {src.stem} workflow")
+        skill_body = (body
+                      .replace("$ARGUMENTS", "<arguments>")
+                      .replace("logged_by: checkpoint", "logged_by: manual` and `agent: antigravity")
+                      .replace("When the session ends, the automatic summary replaces this checkpoint, "
+                               "so nothing is lost if you keep working.",
+                               "Re-running this skill updates the same session's thread file.")
+                      .strip())
+        skill_md = (
+            "---\n"
+            f"name: {skill_name}\n"
+            f"description: {json.dumps(desc)}\n"
+            "---\n"
+            f"{skill_body}\n"
+        )
+        dest = plugin_dir / "skills" / skill_name / "SKILL.md"
+        write(dest, skill_md, dry, posix(dest))
 
 
 # ---------------------------------------------------------------- first-time setup
@@ -380,6 +573,30 @@ def schedule(name: str, args: list, every_minutes=None, weekly=None, dry=False, 
 
 # ---------------------------------------------------------------- main
 
+def parse_targets(raw: str) -> list[str]:
+    if raw.strip().lower() == "all":
+        return list(VALID_TARGETS)
+    picked = [t.strip().lower() for t in raw.split(",") if t.strip()]
+    bad = [t for t in picked if t not in VALID_TARGETS]
+    if bad:
+        sys.exit(f"Unknown --target value(s): {', '.join(bad)} (expected: {', '.join(VALID_TARGETS)}, all)")
+    return list(dict.fromkeys(picked))
+
+
+def resolve_review_backend(backend: str, cli_override, claude_override) -> tuple[str | None, str | None]:
+    req = (backend or "auto").lower()
+    if claude_override and req == "auto" and not cli_override:
+        return "claude", claude_override
+    if req == "auto":
+        for name in ("claude", "gemini"):
+            found = cli_override or shutil.which(name)
+            if found:
+                return name, found
+        return None, None
+    cli = cli_override or (claude_override if req == "claude" else None) or shutil.which(req)
+    return req, cli
+
+
 def main() -> None:
     for stream in (sys.stdout, sys.stderr):      # Windows consoles: never crash on a path
         try:
@@ -391,15 +608,21 @@ def main() -> None:
     ap.add_argument("--owner", help="with --init: your name")
     ap.add_argument("--memory-repo", help="with --init: GitHub repo for the vault, owner/name")
     ap.add_argument("--timezone", help="with --init: IANA timezone, e.g. America/Chicago")
+    ap.add_argument("--target", default="claude",
+                    help="comma-separated agents to wire: claude, gemini, antigravity, or all (default: claude)")
     ap.add_argument("--git-sync", metavar="REMOTE_URL", help="make this the computer that syncs the vault with GitHub")
     ap.add_argument("--git-only", action="store_true", help="the vault is a git clone; sync it on a schedule")
     ap.add_argument("--force", action="store_true", help="with --git-sync: take over as the sync computer")
-    ap.add_argument("--reviews", action="store_true", help="schedule the weekly review with claude -p")
+    ap.add_argument("--reviews", action="store_true", help="schedule the weekly review via configured backend")
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--uninstall", action="store_true")
+    ap.add_argument("--backend", help="summary/review CLI backend: auto, claude, gemini, or custom (default: config)")
+    ap.add_argument("--cli", help="path to the backend CLI (default: found on PATH)")
     ap.add_argument("--claude", help="path to the claude CLI (default: found on PATH)")
     ap.add_argument("--model", help="model for session summaries (default: config summary_model)")
     ap.add_argument("--claude-dir", default=str(Path.home() / ".claude"), help=argparse.SUPPRESS)
+    ap.add_argument("--gemini-dir", default=str(Path.home() / ".gemini"), help=argparse.SUPPRESS)
+    ap.add_argument("--antigravity-dir", default=str(Path.home() / ".gemini" / "config"), help=argparse.SUPPRESS)
     ap.add_argument("--no-schedule", action="store_true", help=argparse.SUPPRESS)
     args = ap.parse_args()
 
@@ -411,30 +634,51 @@ def main() -> None:
     if args.init:
         run_init(args, args.dry_run)
         if not any([args.git_sync, args.git_only, args.reviews]):
-            print("Next: run install.py again without --init to wire up Claude Code on this computer.")
+            print("Next: run install.py again without --init (or with --target all) to wire up your agents.")
             return
 
     cfg = load_config()
     if not cfg.get("owner_name") and not args.uninstall:
         sys.exit("Run `install.py --init` first.")
-    claude_dir = Path(args.claude_dir).expanduser()
-    claude_cli = args.claude or shutil.which("claude")
-    model = args.model or cfg.get("summary_model") or "sonnet"
-    print(f"Claude CLI:    {posix(claude_cli) if claude_cli else 'NOT FOUND'}")
-    if not args.uninstall and not claude_cli:
-        print("  warning: claude isn't on PATH; session summaries will fall back to a basic entry.\n"
-              "           Rerun with --claude /path/to/claude to fix.")
 
-    update_claude_md(claude_dir, args.dry_run, args.uninstall)
-    update_settings(claude_dir, claude_cli, model, args.dry_run, args.uninstall)
-    update_commands(claude_dir, args.dry_run, args.uninstall)
+    targets = parse_targets(args.target)
+    backend = args.backend or cfg.get("summary_backend") or "auto"
+    model = args.model or cfg.get("summary_model") or "sonnet"
+    claude_dir = Path(args.claude_dir).expanduser()
+    gemini_dir = Path(args.gemini_dir).expanduser()
+    antigravity_dir = Path(args.antigravity_dir).expanduser()
+    claude_cli = args.claude or shutil.which("claude")
+    gemini_cli = (args.cli if backend == "gemini" else None) or shutil.which("gemini")
+
+    print(f"Targets:       {', '.join(targets)}")
+    if "claude" in targets:
+        print(f"Claude CLI:    {posix(claude_cli) if claude_cli else 'NOT FOUND'}")
+        if not args.uninstall and not claude_cli:
+            print("  warning: claude isn't on PATH; session summaries will fall back to a basic entry.\n"
+                  "           Rerun with --claude /path/to/claude to fix.")
+        update_claude_md(claude_dir, args.dry_run, args.uninstall)
+        update_settings(claude_dir, claude_cli, model, args.dry_run, args.uninstall)
+        update_commands(claude_dir, args.dry_run, args.uninstall)
+
+    if "gemini" in targets:
+        print(f"Gemini CLI:    {posix(gemini_cli) if gemini_cli else 'NOT FOUND'}")
+        if not args.uninstall and not gemini_cli and not claude_cli:
+            print("  warning: neither gemini nor claude is on PATH; session summaries will fall back to a basic entry.")
+        gem_backend = backend if backend != "auto" else ("gemini" if gemini_cli else "auto")
+        gem_cli = args.cli or (gemini_cli if gem_backend == "gemini" else None)
+        update_gemini_md(gemini_dir, args.dry_run, args.uninstall)
+        update_gemini_settings(gemini_dir, gem_backend, gem_cli, model if args.model else "", args.dry_run, args.uninstall)
+        update_gemini_commands(gemini_dir, args.dry_run, args.uninstall)
+
+    if "antigravity" in targets:
+        update_antigravity_plugin(antigravity_dir, args.dry_run, args.uninstall)
 
     sched = not args.no_schedule
     if args.uninstall:
         if sched:
             for name in ("git-sync", "review"):
                 schedule(name, [], every_minutes=5, dry=args.dry_run, remove=True)
-        print("Done. Midgard is unhooked from Claude Code on this computer; the vault is untouched.")
+        print(f"Done. Midgard is unhooked from {', '.join(targets)} on this computer; the vault is untouched.")
         return
     if args.git_sync:
         setup_git_hub(args.git_sync, args.force, args.dry_run)
@@ -443,12 +687,13 @@ def main() -> None:
     if (args.git_sync or args.git_only) and sched:
         schedule("git-sync", ["git-sync"], every_minutes=5, dry=args.dry_run)
     if args.reviews and sched:
-        if not claude_cli:
-            sys.exit("--reviews needs the claude CLI; pass --claude /path/to/claude")
+        rev_backend, rev_cli = resolve_review_backend(backend, args.cli, args.claude)
+        if not rev_cli:
+            sys.exit("--reviews needs a backend CLI (claude or gemini); pass --backend and --cli /path/to/cli")
         weekly = (cfg.get("review_day", "sunday").lower(), cfg.get("review_time", "18:40"))
-        schedule("review", ["review", "--claude", claude_cli], weekly=weekly, dry=args.dry_run)
+        schedule("review", ["review", "--backend", rev_backend, "--cli", rev_cli], weekly=weekly, dry=args.dry_run)
     if not args.dry_run:
-        print("Done. Start a new Claude Code session in a registered repo and ask:\n"
+        print("Done. Start a new session in a registered repo and ask:\n"
               "  \"What Midgard project is this?\"")
 
 
