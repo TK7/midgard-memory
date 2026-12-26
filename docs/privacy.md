@@ -28,5 +28,5 @@ Your chosen agent provider processes the summary digest under the same CLI/accou
 ## Removing things
 
 - Delete a thread file to remove an entry. If the vault uses git, the old version stays in history. Rewrite history or recreate the repo if that matters.
-- `install.py --uninstall` removes Claude's hooks, commands and scheduled jobs. `install.py --kimi --uninstall` removes only Kimi's hooks, marked agent instructions, owned skills and `review-kimi` job; the shared `git-sync` job keeps running. Neither touches the vault.
+- `install.py --uninstall` removes Claude Code's hooks and commands and the scheduled jobs from a computer; `--target all --uninstall` does the same for every `--target` agent. `install.py --kimi --uninstall` removes only Kimi's hooks, marked agent instructions, owned skills and `review-kimi` job; the shared `git-sync` job keeps running. None of them touch the vault.
 - Delete `~/.midgard/kimi-sessions/` to remove Midgard's cached Kimi transcript paths. Manage or delete the underlying Kimi transcripts through Kimi Code itself.
