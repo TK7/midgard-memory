@@ -17,7 +17,7 @@ Midgard is long-term memory for Claude Code and Codex. The Obsidian vault holds 
 | `Projects/_registry.md` | Git remote → project map. Unlisted repos log under `_general`. |
 | `Projects/<name>/Memory.md` | Purpose, tenets, architecture snapshot, links, glossary. Cap 150 lines (`project_cap`). |
 | `Daily/YYYY-MM-DD.md` | The day's handwritten note with an embed for the generated index. |
-| `Daily/_indexes/YYYY-MM-DD.md` | One generated thread list per day, maintained by the index computer. |
+| `Daily/_indexes/YYYY-MM-DD.md` | One generated thread list per day. |
 | `Daily/YYYY-MM-DD/<project>-<client>-<session>.md` | One file per session, updated by its checkpoints and summary. |
 | `Reviews/` | Weekly (`YYYY-Www`) and quarterly (`YYYY-Qn`) proposals with checkboxes. |
 | `Archive/` | Daily notes older than 90 days, and `retired-tenets.md`. |
@@ -26,7 +26,7 @@ Midgard is long-term memory for Claude Code and Codex. The Obsidian vault holds 
 ## A local Claude Code session
 1. **Start.** The user-level CLAUDE.md imports `Memory.md`. A SessionStart hook works out the project from the repo's git remote, then adds that project's Memory.md plus the Decisions and Open items from its last 3 threads.
 2. **During.** `/log [title]` writes a checkpoint.
-3. **End.** A SessionEnd hook queues a job. A detached process sends a redacted digest of the transcript to `claude -p` for Claude Code or `codex exec` for Codex and updates the session's thread file. Sessions with fewer than 2 prompts, no edits and no earlier checkpoint are skipped. Errors go to `~/.midgard/midgard.log`.
+3. **End.** A SessionEnd hook queues a job. A detached process sends a redacted digest of the transcript to `claude -p` for Claude Code or `codex exec` for Codex and updates the session's thread file, then refreshes the daily note. A resumed session is dated by its latest stretch of work, and its entry moves to that day. Sessions with fewer than 2 prompts, no edits and no earlier checkpoint are skipped. Errors go to `~/.midgard/midgard.log`.
 
 ## A cloud Claude Code session (Claude Code on the web)
 1. Each project repo carries the repo kit. Its SessionStart hook runs only when `CLAUDE_CODE_REMOTE=true`. It clones the vault from GitHub into `~/.midgard-vault` and loads the global memory, the project's memory and recent threads.
@@ -34,8 +34,8 @@ Midgard is long-term memory for Claude Code and Codex. The Obsidian vault holds 
 
 ## Keeping copies in step
 - **GitHub bridge**: `sync_host` runs `midgard.py git-sync` every five minutes. It commits local changes, pulls entries, generates daily indexes and pushes. The bridge keeps its Git data outside the vault (`git_dir`).
-- **Git-only**: every computer syncs its own clone. Set `daily_index_host` on one computer using `install.py --git-only --daily-index`.
-- Claude Code and Codex write and publish their own thread path. The index computer assembles daily lists from the available threads.
+- **Git-only**: every computer syncs its own clone. With several clones, set `daily_index_host` on one computer using `install.py --git-only --daily-index`.
+- Claude Code and Codex write and publish their own thread path. Any computer refreshes the daily lists unless `daily_index_host` or `sync_host` names one; then only that computer does.
 
 ## Tenets
 - **Global**: preferences that stay the same for every new project.

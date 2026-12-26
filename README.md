@@ -11,7 +11,7 @@ Midgard gives coding sessions your standing preferences, project context, and re
                     │ Daily/…                 last 3 threads: decisions, open items│
                     └──────────────────────────────────────────────────────────────┘
  session ends   ──▶  a summary is written to Daily/2026-03-02/<project>-<client>-<session>.md
-                     and picked up by the daily index
+                     and listed in that day's note
  every week     ──▶  a review proposes which tenet candidates become tenets;
                      you tick boxes, `/promote` applies them
 ```
@@ -20,7 +20,7 @@ Midgard gives coding sessions your standing preferences, project context, and re
 
 - **Session memory with no copy-pasting.** A SessionStart hook loads the global tenets, the current project's memory, and recent decisions and open items. The project is detected from the repo's git remote.
 - **Automatic session logs.** When an eligible session ends, a detached process summarizes it with `claude -p` or `codex exec` into Goal / Done / Decisions / Open items / Files touched / Tenet candidates. Common secret formats are redacted first.
-- **One file per session.** Claude Code and Codex can checkpoint in parallel using separate files. The designated index computer builds each day's thread list in a generated file that the daily note embeds.
+- **One file per session.** Claude Code and Codex can checkpoint in parallel using separate files. Each day's thread list is a generated file that the daily note embeds.
 - **Curated, not bloated.** Claude never edits your Memory files on its own. It proposes tenet candidates, a weekly review turns them into checkboxes, and you approve what sticks. A quarterly review looks for contradictions, unused tenets and duplicates. Files have line caps.
 - **Works with Claude Code on the web.** A small kit in each repo lets cloud sessions clone the vault from a private GitHub repo, load it, and push their entries back. One computer syncs the vault with GitHub every 5 minutes.
 - **Plain files, standard library.** Python 3.10+, no dependencies. The test suite runs on macOS, Windows and Linux.
@@ -40,7 +40,7 @@ Full guide: **[docs/quickstart.md](docs/quickstart.md)**
 
 For Codex on the computer that holds your vault, see the [local Codex walkthrough](docs/walkthrough-codex.md). You can point a checkout of Midgard at an existing vault while keeping its scripts in place.
 
-Choose one computer to [maintain the daily index](docs/sync-options.md#daily-index-ownership). Session logging works as soon as the hooks are installed. The index computer makes the sessions visible in the day's note.
+If several computers share the vault, choose one to [maintain the daily index](docs/sync-options.md#daily-index-ownership). With one computer there is nothing to set up.
 
 ## Docs
 

@@ -28,7 +28,7 @@ Codex receives the global `Memory.md`, the matching `Projects/<name>/Memory.md`,
 
 ## Check a saved session
 
-Open a local Codex session in a registered repo and ask which Midgard project it sees. Send two prompts or make an edit with `apply_patch`, then archive the conversation or close Codex normally. Switching threads doesn't immediately end a session. The hook queues a background summary under `Daily/YYYY-MM-DD/`. The designated index computer picks it up and lists it in the day's note. Both clients feed the same recent-thread context and review data. [Daily index ownership](sync-options.md#daily-index-ownership)
+Open a local Codex session in a registered repo and ask which Midgard project it sees. Send two prompts or make an edit with `apply_patch`, then archive the conversation or close Codex normally. Switching threads doesn't immediately end a session. The hook queues a background summary under `Daily/YYYY-MM-DD/`. It's listed in the day's note right away, or by the index computer if you designated one. Both clients feed the same recent-thread context and review data. [Daily index ownership](sync-options.md#daily-index-ownership)
 
 Midgard reads supported Codex JSONL transcripts, redacts a digest, and summarizes it in a separate, ephemeral `codex exec` session. It can pick up successful `apply_patch` edits. Files changed through shell commands may only be mentioned in the conversation. Sessions with no transcript, or with fewer than two prompts and no detected edits, can be skipped. If `codex exec` fails, Midgard saves a basic local entry for eligible sessions and records the failure in `~/.midgard/midgard.log`. Use `--codex <path>` if the CLI is outside your PATH, or `--model <name>` to choose a summary model. Summaries use standard Codex sign-in and the default provider.
 
@@ -41,7 +41,7 @@ python3 /path/to/midgard-memory/vault/_system/midgard.py --vault /path/to/attach
   checkpoint --cwd /path/to/project --title 'Progress on the project' --publish < checkpoint.md
 ```
 
-The command uses `CODEX_THREAD_ID` if available. Otherwise, pass `--session-id <id>` and reuse that ID for each checkpoint in the conversation. The checkpoint is saved and redacted locally before the Git operation. `--publish` sends only that thread file from an isolated worktree and verifies its content on the remote. A failed publish leaves the original file available for a retry with `publish <file>`. The daily index updates on the sync computer after it pulls the new file.
+The command uses `CODEX_THREAD_ID` if available. Otherwise, pass `--session-id <id>` and reuse that ID for each checkpoint in the conversation. The checkpoint is saved and redacted locally before the Git operation. `--publish` sends only that thread file from an isolated worktree and verifies its content on the remote. A failed publish leaves the original file available for a retry with `publish <file>`. The daily index updates on the sync computer after it pulls the new file. The attached checkout is brought up to date as well, so it can keep pulling.
 
 ## Remove the hooks
 

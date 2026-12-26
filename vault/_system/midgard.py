@@ -222,9 +222,10 @@ def recent_threads(project: str, n: int):
 
 
 def session_thread_path(start: dt.datetime, project: str, client: str, sid: str) -> Path:
-    existing = sorted(threads_by_session(sid, client))
-    if existing:
-        return existing[-1]
+    """This session's file for the day; a session resumed on a later day gets a file under that day."""
+    same_day = sorted(p for p in threads_by_session(sid, client) if p.parent.name == f"{start:%Y-%m-%d}")
+    if same_day:
+        return same_day[-1]
     tag = hashlib.sha256((sid or uuid.uuid4().hex).encode()).hexdigest()[:16]
     return DAILY / f"{start:%Y-%m-%d}" / f"{file_project(project)}-{client}-{tag}.md"
 
@@ -320,29 +321,36 @@ def rebuild_daily(date: str) -> Path:
 
 
 def can_index() -> bool:
+    """Any computer may, unless one is designated."""
     host = CONFIG.get("daily_index_host") or CONFIG.get("sync_host")
-    return host == platform.node() if host else not has_git()
+    return not host or host == platform.node()
 
 
 @contextmanager
-def vault_sync_lock():
+def vault_sync_lock(wait: float = 0):
+    """Yields whether this process got the lock, retrying for up to `wait` seconds."""
+    deadline = time.monotonic() + wait
     STATE_DIR.mkdir(parents=True, exist_ok=True)
     key = hashlib.sha256(os.path.normcase(str(VAULT)).encode()).hexdigest()[:16]
     with (STATE_DIR / f"sync-{key}.lock").open("a+b") as lock:
-        lock.seek(0)
-        try:
-            if os.name == "nt":
-                import msvcrt
-                msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
-            else:
-                import fcntl
-                fcntl.flock(lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except OSError as exc:
-            if exc.errno not in (errno.EACCES, errno.EAGAIN, errno.EDEADLK):
-                raise
-            yield False
-        else:
-            yield True  # Closing the lock file releases the OS lock.
+        acquired = False
+        while not acquired:
+            lock.seek(0)
+            try:
+                if os.name == "nt":
+                    import msvcrt
+                    msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+                else:
+                    import fcntl
+                    fcntl.flock(lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                acquired = True
+            except OSError as exc:
+                if exc.errno not in (errno.EACCES, errno.EAGAIN, errno.EDEADLK):
+                    raise
+                if time.monotonic() >= deadline:
+                    break
+                time.sleep(0.1)
+        yield acquired  # Closing the lock file releases the OS lock.
 
 
 # ---------------------------------------------------------------- hooks
@@ -710,6 +718,18 @@ def cmd_summarize(args) -> None:
                 "branch": branch or "", "session_id": sid, "client": client, "logged_by": logged_by}
         write_note(dest, render_thread(meta, title, redact(body)))
         log(f"summarize: wrote {dest.relative_to(VAULT).as_posix()}")
+        for old in existing:                  # checkpoints, and entries from before the session was resumed
+            if old != dest:
+                try:
+                    old.unlink()
+                except OSError as exc:
+                    log(f"summarize: could not remove {old}: {exc}")
+        if can_index():
+            with vault_sync_lock(wait=30) as acquired:
+                for date in {p.parent.name for p in (dest, *existing)} if acquired else ():
+                    rebuild_daily(date)
+            if not acquired:
+                log("summarize: vault sync is busy; the next refresh will update the daily note")
     except Exception as exc:
         log(f"summarize: error {exc!r}")
     finally:
@@ -729,8 +749,10 @@ def cmd_thread_path(args) -> None:
 
 def cmd_daily(args) -> None:
     if not can_index():
-        sys.exit("Run daily on the designated index computer.")
-    with vault_sync_lock() as acquired:
+        host = CONFIG.get("daily_index_host") or CONFIG.get("sync_host")
+        print(f"{host} maintains the daily notes; it will pick up new threads.")
+        return
+    with vault_sync_lock(wait=10) as acquired:
         if not acquired:
             print("Vault sync is running; the next refresh will pick up the threads.")
         elif args.all:
@@ -936,16 +958,48 @@ def publish_thread(f: Path) -> None:
             received = run_git("rev-parse", f"FETCH_HEAD:{rel.as_posix()}").stdout.strip()
             if received != expected:
                 sys.exit("Published thread content changed on the remote. The original note is still in the vault.")
+            mode = run_git("ls-files", "--stage", "--", rel.as_posix()).stdout.split()[0]
         except (subprocess.SubprocessError, OSError) as exc:
             detail = getattr(exc, "stderr", None) or str(exc)
             sys.exit(f"Publish failed. The original note is still in the vault.\n{detail.strip()}")
         finally:
             git("worktree", "remove", "--force", str(worktree))
+    catch_up_clone(remote, ref, f"{mode},{expected},{rel.as_posix()}")
     print(f"published {rel.as_posix()}")
 
 
+def catch_up_clone(remote: str, ref: str, published: str) -> None:
+    """Record a published file in this clone's index and fast-forward to the remote if possible.
+    An untracked copy would make every later `git pull` here refuse to overwrite it."""
+    with vault_sync_lock(wait=30) as acquired:
+        if not acquired:                      # git-sync is running and tracks the file itself
+            return
+        added = git("update-index", "--add", "--cacheinfo", published)
+        if added.returncode != 0:
+            log(f"publish: could not track the published file: {added.stderr.strip()[:300]}")
+        elif git("fetch", "-q", "--no-tags", remote, ref).returncode == 0:
+            git("merge", "-q", "--ff-only", "FETCH_HEAD")      # local commits or edits: the next pull handles it
+
+
+def publish_project_file(rel: str) -> None:
+    """Other sessions change these files too, so commit in place and let git merge."""
+    git("add", "--", rel)
+    git("commit", "-q", "--only", "-m", f"update: {rel}", "--", rel)
+    if not push_with_retry():
+        sys.exit("publish failed: commit kept locally; run publish again, or check ~/.midgard/midgard.log")
+    print(f"published {rel}")
+
+
 def cmd_publish(args) -> None:
-    publish_thread(Path(args.file))
+    f = Path(args.file).expanduser().resolve()
+    try:
+        rel = f.relative_to(VAULT.resolve()).as_posix()
+    except ValueError:
+        rel = ""
+    if f.is_file() and re.fullmatch(r"Projects/(_registry|[^/]+/Memory)\.md", rel):
+        publish_project_file(rel)
+    else:
+        publish_thread(f)
 
 
 def daily_dates() -> list[str]:

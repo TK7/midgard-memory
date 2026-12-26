@@ -20,7 +20,7 @@ An agent that writes its own long-term memory accumulates noise: one-off facts, 
 
 ## One file per session
 
-Each Claude Code or Codex session writes its own file. Its name includes the client and a stable tag derived from the session ID. A later checkpoint or final summary can update the same file. One designated index computer collects the thread files and renders a separate generated index for each day. The daily note embeds that index alongside handwritten notes.
+Each Claude Code or Codex session writes its own file. Its name includes the client and a stable tag derived from the session ID. A later checkpoint or final summary can update the same file. A separate generated index for each day lists the thread files. With several computers, one can be designated to maintain it. The daily note embeds that index alongside handwritten notes.
 
 ## Global vs project, with explicit overrides
 
@@ -32,7 +32,7 @@ Every session loads Memory files, so each line has a recurring cost. Caps (200 g
 
 ## Summaries happen after the session, in the background
 
-The end hook queues a job. A detached process summarizes the transcript with `claude -p` or `codex exec`, with hooks disabled for the summarizer. If the call fails, a basic entry is still written. A resumed session updates its existing note when present. The latest stretch of work supplies the summary and the date for sessions with no prior note.
+The end hook queues a job. A detached process summarizes the transcript with `claude -p` or `codex exec`, with hooks disabled for the summarizer. If the call fails, a basic entry is still written. Resumed sessions are dated by their latest stretch of work: resuming on a later day moves the entry to that day.
 
 ## Cloud sessions log as they go
 

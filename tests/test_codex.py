@@ -96,7 +96,7 @@ def test_codex_hooks_read_and_log_project_memory(env, paginated):
     assert 'client: "codex"' in note and 'branch: "fix/login"' in note
     assert "Fix the login bug API_KEY=[REDACTED]" in note and "login.py" in note
     assert "Old prompt" not in note and "supersecretvalue" not in note
-    assert not thread.parent.with_suffix(".md").exists()
+    env.wait_for("2026-03-02.md")
 
 
 def test_codex_summary_uses_stdin_and_isolated_exec(env, monkeypatch):

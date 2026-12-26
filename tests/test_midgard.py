@@ -117,9 +117,8 @@ def test_session_end_writes_fallback_entry(env):
     text = entry.read_text()
     assert 'logged_by: "auto-fallback"' in text and "src/login.ts" in text
     assert "ghp_abcdef" not in text and "supersecretvalue" not in text
-    assert not (env.vault / "Daily" / "2026-03-02.md").exists()
-    env.midgard("daily", "--date", "2026-03-02")
-    assert "![[Daily/_indexes/2026-03-02]]" in (env.vault / "Daily" / "2026-03-02.md").read_text()
+    [note] = env.wait_for("2026-03-02.md")
+    assert "![[Daily/_indexes/2026-03-02]]" in note.read_text()
     assert entry.stem in (env.vault / "Daily" / "_indexes" / "2026-03-02.md").read_text()
 
 
@@ -135,6 +134,55 @@ def test_resumed_session_is_dated_by_latest_stretch(env):
     [entry] = env.wait_for("2026-03-10/general-claude-*.md")
     assert "back again" in entry.read_text() and "old work" not in entry.read_text()
     assert not (env.vault / "Daily" / "2026-01-05").exists()
+
+
+def summarize(env, sid, entries):
+    job = env.tmp / "job.json"
+    job.write_text(json.dumps({"session_id": sid, "cwd": str(env.tmp), "transcript_path": str(env.transcript(entries))}))
+    env.midgard("summarize", str(job), "--claude", str(env.tmp / "none"))
+
+
+def test_resuming_a_logged_session_moves_its_entry_to_the_new_day(env):
+    env.init()
+    first = [user("first", "2026-03-02T14:00:00Z"), user("more", "2026-03-02T14:05:00Z")]
+    summarize(env, "r2", first)
+    summarize(env, "r2", first + [user("back", "2026-03-10T09:00:00Z"), user("done", "2026-03-10T09:05:00Z")])
+    [entry] = (env.vault / "Daily").glob("2026-*/*.md")
+    text = entry.read_text()
+    assert entry.parent.name == "2026-03-10"
+    assert "date: 2026-03-10" in text and 'start: "09:00"' in text
+    indexes = env.vault / "Daily" / "_indexes"
+    assert entry.stem in (indexes / "2026-03-10.md").read_text()
+    assert entry.stem not in (indexes / "2026-03-02.md").read_text()
+
+
+def test_git_vault_without_an_index_host_still_gets_daily_notes(env):
+    env.init()
+    remote = env.tmp / "remote.git"
+    env.git("init", "-q", "--bare", str(remote), cwd=env.tmp)
+    env.git("init", "-q", cwd=env.vault)
+    env.git("remote", "add", "origin", str(remote), cwd=env.vault)
+    env.git("add", "-A", cwd=env.vault)
+    env.git("commit", "-qm", "vault", cwd=env.vault)
+    env.git("push", "-qu", "origin", "main", cwd=env.vault)
+    summarize(env, "g1", [user("a", "2026-03-02T14:00:00Z"), user("b", "2026-03-02T14:05:00Z")])
+    note = env.vault / "Daily" / "2026-03-02.md"
+    assert note.exists()
+    note.unlink()
+    env.midgard("git-sync")
+    assert "Daily/2026-03-02.md" in env.git("ls-tree", "-r", "--name-only", "main", cwd=remote).splitlines()
+
+
+def test_only_the_designated_index_computer_writes_daily_notes(env):
+    env.init()
+    cfg = env.config()
+    cfg["daily_index_host"] = "another-computer"
+    (env.vault / "_system" / "config.json").write_text(json.dumps(cfg))
+    summarize(env, "h1", [user("a", "2026-03-02T14:00:00Z"), user("b", "2026-03-02T14:05:00Z")])
+    # /log commands installed before the index computer existed still run `daily`; it must not fail.
+    assert "another-computer" in env.midgard("daily", "--date", "2026-03-02").stdout
+    assert len(list((env.vault / "Daily").glob("2026-03-02/*.md"))) == 1
+    assert not (env.vault / "Daily" / "2026-03-02.md").exists()
 
 
 def test_short_session_is_skipped(env):
@@ -327,6 +375,70 @@ def test_concurrent_publish_leaves_daily_note_and_staged_files_alone(env):
     env.midgard("git-sync")
     assert daily.read_bytes() == after_migration
     assert "Updated Codex entry" in (env.vault / codex_path.relative_to(cloud)).read_text(encoding="utf-8")
+
+
+def cloud_clone(env):
+    """A vault on a bare remote plus a cloud-style clone of it, and a runner for the clone's midgard.py."""
+    env.init()
+    remote = env.tmp / "remote.git"
+    env.git("init", "-q", "--bare", str(remote), cwd=env.tmp)
+    env.install("--git-sync", str(remote))
+    cloud = env.tmp / "cloud"
+    env.git("clone", "-q", str(remote), str(cloud), cwd=env.tmp)
+
+    def publish(rel, text=None):
+        path = cloud / rel
+        if text is not None:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text, encoding="utf-8")
+        return subprocess.run([sys.executable, str(cloud / "_system" / "midgard.py"), "publish", str(path)],
+                              cwd=cloud, env=env.env, capture_output=True, encoding="utf-8")
+    return remote, cloud, publish
+
+
+def push_from_elsewhere(env, remote, rel, text):
+    other = env.tmp / "other"
+    if not other.exists():
+        env.git("clone", "-q", str(remote), str(other), cwd=env.tmp)
+    env.git("pull", "-q", cwd=other)
+    (other / rel).parent.mkdir(parents=True, exist_ok=True)
+    (other / rel).write_text(text, encoding="utf-8")
+    env.git("add", "-A", cwd=other)
+    env.git("commit", "-qm", rel, cwd=other)
+    env.git("push", "-q", cwd=other)
+
+
+@pytest.mark.parametrize("unpushed_commit", [False, True])
+def test_vault_clone_can_still_pull_after_publishing(env, unpushed_commit):
+    remote, cloud, publish = cloud_clone(env)
+    if unpushed_commit:
+        (cloud / "local.md").write_text("Not pushed yet.\n")
+        env.git("add", "local.md", cwd=cloud)
+        env.git("commit", "-qm", "local", cwd=cloud)
+    rel = "Daily/2026-03-05/app-claude-x.md"
+    for version in ("one\n", "two\n"):
+        result = publish(rel, version)
+        assert result.returncode == 0, result.stderr
+        push_from_elsewhere(env, remote, f"Daily/2026-03-05/other-{version.strip()}.md", "other\n")
+        env.git("pull", "-q", "--rebase", "--autostash", cwd=cloud)      # what midgard-start.sh runs
+        assert (cloud / rel).read_text() == version
+        assert (cloud / "Daily" / "2026-03-05" / f"other-{version.strip()}.md").exists()
+        assert env.git("status", "--porcelain", cwd=cloud) == ""
+    assert (cloud / "local.md").exists() == unpushed_commit
+
+
+def test_publish_project_files_merges_with_the_remote(env):
+    remote, cloud, publish = cloud_clone(env)
+    registry = "Projects/_registry.md"
+    rows = (cloud / registry).read_text(encoding="utf-8").rstrip("\n")
+    push_from_elsewhere(env, remote, "Projects/other/Memory.md", "Other project.\n")
+    result = publish(registry, rows + "\n| github.com/alex/app | app |\n")
+    assert result.returncode == 0, result.stderr
+    assert publish("Projects/app/Memory.md", "App.\n").returncode == 0
+    assert "github.com/alex/app" in env.git("show", f"main:{registry}", cwd=remote)
+    files = env.git("ls-tree", "-r", "--name-only", "main", cwd=remote).splitlines()
+    assert {"Projects/other/Memory.md", "Projects/app/Memory.md"} <= set(files)
+    assert publish("Memory.md").returncode != 0
 
 
 def test_second_sync_computer_is_refused(env):

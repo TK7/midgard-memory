@@ -9,7 +9,7 @@ Write a checkpoint of this session to the Midgard thread log.
 2. Write that session file following `{{VAULT}}/_system/templates/thread.md`. Fill every section from this session so far and use "None." for an empty section. Set `logged_by: checkpoint`, `client: claude`, and `session_id` to the current session ID. Title: "$ARGUMENTS" if given, otherwise a 3–8 word title of your own.
 3. Secret names are fine; secret values (keys, tokens, passwords, connection strings) never go in the file.
 4. Do not edit any Memory.md. Durable rules go under "Tenet candidates".
-5. Leave the daily note and index to the designated index computer.
+5. Run `"{{PYTHON}}" "{{VAULT}}/_system/midgard.py" daily` to refresh today's daily note. If another computer maintains the daily notes, this changes nothing.
 6. Reply with one line: the file you wrote.
 
 When the session ends, the automatic summary replaces this checkpoint, so nothing is lost if you keep working.
