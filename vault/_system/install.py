@@ -3,19 +3,19 @@
 
     python3 install.py --init           first time only: owner name, memory repo, timezone
     python3 install.py                  wire Claude Code on this computer to the vault
+    python3 install.py --kimi           wire local Kimi Code CLI/Desktop instead
     python3 install.py --git-sync URL   make this the one computer that syncs the vault with
                                         GitHub every 5 minutes (vault in a synced folder)
     python3 install.py --git-only       the vault is itself a git clone: sync it every 5 minutes
-    python3 install.py --reviews        run the weekly review on a schedule with `claude -p`
+    python3 install.py --reviews        run the weekly review with the selected agent CLI
     python3 install.py --dry-run        show what would change
-    python3 install.py --uninstall      remove everything this script added on this computer
+    python3 install.py --uninstall      remove this host's Midgard additions; use --kimi for Kimi
 
 On Windows use `python` instead of `python3`.
 
-It touches three things in ~/.claude, backing each up first:
-  CLAUDE.md      a marked block that imports the vault's Memory.md
-  settings.json  SessionStart and SessionEnd hooks that run _system/midgard.py
-  commands/      /log, /promote and /register-project
+Claude mode touches CLAUDE.md, settings.json, and commands/ under ~/.claude.
+Kimi mode touches config.toml, AGENTS.md, and skills/ under $KIMI_CODE_HOME
+(default ~/.kimi-code). Existing files are backed up before Midgard changes them.
 """
 from __future__ import annotations
 

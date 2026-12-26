@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.2.0 — Kimi Code integration
+
+- Native local Kimi Code CLI/Desktop installer with marked TOML hooks, `AGENTS.md` instructions, and three `/skill:midgard-*` skills. Installation and uninstall are independent of Claude and honor `KIMI_CODE_HOME`.
+- SessionStart context, Stop transcript caching, SessionEnd discovery of Kimi's main-agent `wire.jsonl`, and the shared detached summary queue.
+- Kimi wire parsing with prompt deduplication, visible-text and edited-file extraction, latest-work-window handling, redaction, and filtering of reasoning, injected messages, bookkeeping, and subagent events.
+- Kimi summaries via `kimi -p --stdin` and scheduled reviews via `review --agent kimi`, with optional explicit model selection and no inherited Claude model or permission flags.
+- Kimi installation, privacy, design, troubleshooting, and walkthrough documentation, plus deterministic fixture and CLI-stub test coverage.
+
 ## 0.1.0 — first public release
 
 - Session memory for Claude Code: global tenets, project memory, and recent decisions and open items loaded at session start.

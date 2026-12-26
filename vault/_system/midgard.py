@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Midgard: long-term memory for Claude Code, kept in an Obsidian vault.
+"""Midgard: long-term memory for Claude Code and Kimi Code in an Obsidian vault.
 
 Lives in <vault>/_system/ and travels with the vault. Settings come from
 _system/config.json (written by `install.py --init`).
@@ -8,14 +8,15 @@ error is written to ~/.midgard/midgard.log and the hook exits 0.
 
 Subcommands
   session-start          SessionStart hook (reads hook JSON on stdin)
+  session-stop           Kimi Stop hook; caches the main agent transcript path
   session-end            SessionEnd hook; queues a detached summarize job
   summarize JOB          write the thread entry for a finished session
-  thread-path            print a thread file path for a manual /log
+  thread-path            print a thread file path for a manual checkpoint
   daily [--date D]       rebuild the thread embeds in a daily note
   register PROJECT       map the current repo's git remote to PROJECT
   archive [--days N]     move daily notes older than N days to Archive/
   review-data [--days N] caps, decisions and tenet candidates for reviews
-  review                 run the weekly (and, when due, quarterly) review with `claude -p`
+  review                 run the weekly/quarterly review with the selected agent CLI
   context [--cwd DIR]    print the session-start context (debugging)
   publish FILE           cloud sessions: commit and push a thread file to GitHub
   git-sync               scheduled every 5 min on the sync computer: sync the vault with GitHub

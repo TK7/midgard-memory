@@ -2,26 +2,31 @@
 
 ## What's stored
 
-Everything lives in your vault as Markdown:
+Memory and session entries live in your vault as Markdown:
 
 - your tenets and project memory, which you write and approve
-- one entry per Claude Code session: a short summary, never the full transcript
+- one entry per Claude Code or Kimi Code session: a short summary, never the full transcript
 - weekly and quarterly review proposals
 
 The vault is on your computers, plus the private GitHub repo if you use the GitHub bridge or git-only.
 
+Local operational state remains outside the vault: `~/.midgard/midgard.log` contains diagnostics, queued jobs contain session metadata and transcript paths, and `~/.midgard/kimi-sessions/` caches each Kimi session's working directory and transcript path. These cache files do not contain the transcript itself. Kimi's own `wire.jsonl` transcripts remain under Kimi's session directory.
+
 ## What leaves your computer
 
-- **Session summaries.** A redacted digest of each transcript goes to Claude through your own `claude` CLI (`claude -p`), the same service the session already used. Nothing goes to any other service.
+- **Session summaries.** A redacted digest of each transcript goes to the agent that ran the session through your own CLI: `claude -p` for Claude or `kimi -p --stdin` for Kimi. Midgard does not send a Claude transcript to Kimi or a Kimi transcript to Claude, and nothing goes to another Midgard-operated service.
 - **GitHub.** Only if you set up the bridge or git-only. **Keep the memory repo private.** It holds how you work and what you're building.
+
+Your chosen agent provider processes the summary digest under the same CLI/account arrangement you already use for that agent. Optional model selection changes the model requested from that provider, not the destination.
 
 ## Secrets
 
 - Thread entries and tenets may name a secret (`STRIPE_KEY is set in production`), never contain its value. The prompts and the repo's CLAUDE.md say so.
 - Before anything is summarized or written, Midgard redacts common formats: private key blocks, `sk-` and `sk-ant-` keys, GitHub tokens, AWS access keys, Slack and Google API keys, JWTs, `Bearer` tokens, and `NAME_KEY=` / `TOKEN:` / `PASSWORD=` style assignments.
-- Redaction is a safety net, not a guarantee. Avoid pasting secrets into sessions at all.
+- Kimi reasoning, injected/system messages, usage records, and subagent events are excluded from the summary digest. Redaction is a safety net, not a guarantee. Avoid pasting secrets into sessions at all.
 
 ## Removing things
 
 - Delete a thread file to remove an entry. If the vault uses git, the old version stays in history. Rewrite history or recreate the repo if that matters.
-- `install.py --uninstall` removes the hooks, commands and scheduled jobs from a computer. It never touches the vault.
+- `install.py --uninstall` removes Claude's hooks, commands and scheduled jobs. `install.py --kimi --uninstall` removes only Kimi's hooks, marked agent instructions and owned skills. Neither touches the vault.
+- Delete `~/.midgard/kimi-sessions/` to remove Midgard's cached Kimi transcript paths. Manage or delete the underlying Kimi transcripts through Kimi Code itself.

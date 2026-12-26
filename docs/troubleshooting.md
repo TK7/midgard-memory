@@ -2,18 +2,27 @@
 
 Start with the log on the computer in question: `~/.midgard/midgard.log`. Scheduled jobs also log to `~/.midgard/git-sync.log` and `~/.midgard/review.log`.
 
-## Claude doesn't know the project
+## Claude or Kimi doesn't know the project
 
 - Run `python3 <vault>/_system/midgard.py context` in the repo. If it says `_general`, the remote isn't in `Projects/_registry.md`. Run `onboard` or `register`.
-- Check the hooks are installed: `~/.claude/settings.json` should mention `midgard.py`. If not, rerun `install.py`.
+- For Claude, check that `~/.claude/settings.json` mentions `midgard.py`; rerun `install.py` if not.
+- For Kimi, check `$KIMI_CODE_HOME/config.toml` (default `~/.kimi-code/config.toml`) for SessionStart, Stop, and SessionEnd hooks. Rerun `install.py --kimi` if they are missing, and confirm the installer used the same `KIMI_CODE_HOME` as Kimi.
 - Hooks load when a session starts. Start a new session after changing anything.
+
+## Kimi skills are missing or won't run
+
+- Check for `skills/midgard-log/SKILL.md`, `skills/midgard-promote/SKILL.md`, and `skills/midgard-register-project/SKILL.md` under the active Kimi home.
+- Invoke them as `/skill:midgard-log`, `/skill:midgard-promote`, and `/skill:midgard-register-project`, not with Claude's `/log` command names.
+- Rerun `install.py --kimi`. If the installer reports a name collision, it left your unowned file alone; rename that file and rerun.
 
 ## No entry appeared after a session
 
 - Sessions with fewer than 2 prompts and no file edits are skipped on purpose.
 - Summaries run in the background and take up to a minute or two.
 - If the log says `claude CLI not found`, rerun `install.py --claude /path/to/claude`. Hooks may not see your shell's PATH.
-- An entry marked `logged_by: "auto-fallback"` means the `claude` call failed. The log has the reason.
+- If the log says `kimi CLI not found` or a Kimi invocation failed, rerun `install.py --kimi --kimi-cli /path/to/kimi`.
+- For Kimi, confirm Stop is configured and the session's main-agent transcript exists at `$KIMI_CODE_HOME/sessions/*/<session-id>/agents/main/wire.jsonl`. Midgard also checks paths cached under `~/.midgard/kimi-sessions/`.
+- An entry marked `logged_by: "auto-fallback"` means the selected agent CLI call failed. The log has the reason; transcript discovery and the fallback writer still ran.
 
 ## Cloud session: "Midgard memory is not loaded"
 
