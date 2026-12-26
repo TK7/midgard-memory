@@ -229,13 +229,36 @@ def recent_threads(project: str, n: int):
     return items[:n]
 
 
+def thread_path(start: dt.datetime, project: str, tag: str) -> Path:
+    return DAILY / f"{start:%Y-%m-%d}" / f"{start:%H%M}-{file_project(project)}-{tag}.md"
+
+
+def claim_entry(path: Path, existing: list) -> Path:
+    """`path`, or the next free -vN name if another session has it, reserved so two summaries can't pick the same one."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    stem, n = path.stem, 2
+    while path not in existing:
+        try:
+            path.touch(exist_ok=False)
+            break
+        except FileExistsError:
+            path = path.with_name(f"{stem}-v{n}.md")
+            n += 1
+    return path
+
+
 def session_thread_path(start: dt.datetime, project: str, agent: str, sid: str) -> Path:
-    """This session's file for the day; a session resumed on a later day gets a file under that day."""
+    """Where this session's checkpoints go: its file for the day, if it has one. The final summary is named by title."""
     same_day = sorted(p for p in threads_by_session(sid, agent) if p.parent.name == f"{start:%Y-%m-%d}")
     if same_day:
         return same_day[-1]
-    tag = hashlib.sha256((sid or uuid.uuid4().hex).encode()).hexdigest()[:16]
-    return DAILY / f"{start:%Y-%m-%d}" / f"{file_project(project)}-{slugify(agent, 1)}-{tag}.md"
+    if not sid:
+        tag = f"{slugify(agent, 1)}-{uuid.uuid4().hex[:4]}"
+    elif agent == "codex":                    # its ids start with a timestamp, so their first characters repeat
+        tag = f"codex-{hashlib.sha256(sid.encode()).hexdigest()[:8]}"
+    else:
+        tag = sid[:8]
+    return thread_path(start, project, tag)
 
 
 def strip_frontmatter(path: Path) -> str:
@@ -1212,12 +1235,11 @@ def cmd_summarize(args) -> None:
         if result is None:
             result = fallback_summary(data, tp)
             logged_by = "auto-fallback"
-        title, _slug, body = result
+        title, slug, body = result
         title = redact(title)
-        dest = session_thread_path(start, project, agent, sid or str(tp))
-        saved, _ = read_note(dest) if dest.exists() else ({}, "")
+        dest = claim_entry(thread_path(start, project, slug), existing)
         meta = {"type": "thread", "project": project, "title": title,
-                "date": dest.parent.name, "start": saved.get("start") or f"{start:%H:%M}", "end": f"{end:%H:%M}",
+                "date": f"{start:%Y-%m-%d}", "start": f"{start:%H:%M}", "end": f"{end:%H:%M}",
                 "machine": payload.get("machine") or platform.node(), "repo": remote,
                 "branch": branch or "", "session_id": sid, "agent": agent, "logged_by": logged_by}
         write_note(dest, render_thread(meta, title, redact(body)))

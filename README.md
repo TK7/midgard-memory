@@ -10,7 +10,7 @@ Every coding agent session starts from zero. Midgard gives each session the cont
    hook loads:      │ Projects/<name>/Memory.md   this project's purpose & rules │
                     │ Daily/…                 last 3 threads: decisions, open items│
                     └──────────────────────────────────────────────────────────────┘
- session ends   ──▶  a summary is written to Daily/2026-03-02/<project>-<agent>-<session>.md
+ session ends   ──▶  a summary is written to Daily/2026-03-02/1416-app-login-fix.md
    (or /log)         and listed in that day's note
  every week     ──▶  a review proposes which tenet candidates become tenets;
                      you tick boxes, then apply them
@@ -20,7 +20,7 @@ Every coding agent session starts from zero. Midgard gives each session the cont
 
 - **Session memory with no copy-pasting.** A `SessionStart` hook loads the global tenets, the current project's memory, and recent decisions and open items for Claude Code, Codex, Gemini CLI, Antigravity, Kimi Code, and Mistral's Vibe. The project is detected from the repo's git remote.
 - **Automatic or explicit session logs.** Claude Code and Gemini CLI summarize finished sessions in the background via a configurable CLI backend (`claude`, `gemini`, `auto`, or custom backends in `config.json`). Codex, Kimi Code and Vibe sessions are summarized with their own CLIs (`codex exec`, `kimi -p`, `vibe -p`). Antigravity uses explicit `/log` (`midgard-log` skill) and end-of-task logging. Common secret formats are redacted first.
-- **One file per session, conflict-safe across agents.** Each session writes its own file, named after the agent and session, never another session's file. Each day's thread list is a generated file that the daily note embeds; cloud/remote sessions only publish thread files and never edit daily notes directly.
+- **One file per session, conflict-safe across agents.** Each session writes its own file, never another session's file. Each day's thread list is a generated file that the daily note embeds; cloud/remote sessions only publish thread files and never edit daily notes directly.
 - **Curated, not bloated.** Agents never edit your Memory files on their own. They propose tenet candidates, a weekly review turns them into checkboxes, and you approve what sticks. A quarterly review looks for contradictions, unused tenets and duplicates. Files have line caps.
 - **Works in cloud and remote sessions.** A multi-agent repo kit (`.claude/`, `.agents/`, `.gemini/`, `CLAUDE.md`, `AGENTS.md`) lets cloud sessions use an attached vault repo or clone it from GitHub, load context, and publish thread entries back. One computer syncs the vault with GitHub every 5 minutes.
 - **Plain files, standard library.** Python 3.10+, no dependencies. The test suite runs on macOS, Windows and Linux.

@@ -31,7 +31,7 @@ def test_summary_from_vibe_cli(env):
     job.write_text(json.dumps({"session_id": "v4", "cwd": str(env.tmp),
                                "transcript_path": str(session), "agent": "mistral"}))
     env.midgard("summarize", str(job), "--agent", "mistral", "--vibe", str(stub))
-    [entry] = list((env.vault / "Daily").glob("*/general-mistral-*.md"))
+    [entry] = list((env.vault / "Daily").glob("*/*-general-login-fix.md"))
     text = entry.read_text()
     assert 'logged_by: "auto"' in text and "Use PKCE" in text and 'agent: "mistral"' in text
 
@@ -197,7 +197,7 @@ def test_mistral_session_end_summarizes(env):
     env.midgard("session-end", "--agent", "mistral", "--vibe", str(env.tmp / "none"),
                 stdin=json.dumps({"hook_event_name": "session_end", "session_id": "v5", "cwd": str(env.tmp),
                                   "transcript_path": str(session), "reason": "exit"}))
-    [entry] = env.wait_for("*/general-mistral-*.md")
+    [entry] = env.wait_for("*/*-general-fix-login.md")
     assert 'logged_by: "auto-fallback"' in entry.read_text()
     assert 'agent: "mistral"' in entry.read_text()
     log = (env.home / ".midgard" / "midgard.log").read_text()
@@ -296,4 +296,5 @@ def test_mistral_checkpoint_skill_names_its_own_thread_file(env):
     assert "thread-path --agent mistral" in skill and "`agent: mistral`" in skill
     start = json.loads(env.midgard("session-start", "--agent", "mistral", stdin=json.dumps(
         {"session_id": "v-path", "cwd": str(env.tmp)})).stdout)["hook_specific_output"]["additional_context"]
-    assert env.midgard("thread-path", "--agent", "mistral", "--session-id", "v-path").stdout.strip() in start
+    path = env.midgard("thread-path", "--agent", "mistral", "--session-id", "v-path").stdout.strip()
+    assert path.rsplit("/", 1)[1][4:] in start

@@ -20,7 +20,7 @@ An agent that writes its own long-term memory accumulates noise: one-off facts, 
 
 ## One file per session
 
-Each Claude Code or Codex session writes its own file. Its name includes the agent and a stable tag derived from the session ID. A later checkpoint or final summary can update the same file. A separate generated index for each day lists the thread files. With several computers, one can be designated to maintain it. The daily note embeds that index alongside handwritten notes.
+Each session writes its own file, named by start time, project and title so it's easy to find in Obsidian. Later checkpoints update the same file, and the final summary replaces it. Midgard matches them by the agent and session ID in the file's properties. A separate generated index for each day lists the thread files. With several computers, one can be designated to maintain it. The daily note embeds that index alongside handwritten notes.
 
 ## Global vs project, with explicit overrides
 

@@ -136,7 +136,7 @@ def test_summary_from_kimi_cli(env):
     job.write_text(json.dumps({"session_id": "k4", "cwd": str(env.tmp),
                                "transcript_path": str(wire), "agent": "kimi"}))
     env.midgard("summarize", str(job), "--agent", "kimi", "--kimi", str(stub))
-    [entry] = list((env.vault / "Daily").glob("*/general-kimi-*.md"))
+    [entry] = list((env.vault / "Daily").glob("*/*-general-login-fix.md"))
     assert 'logged_by: "auto"' in entry.read_text() and "Use PKCE" in entry.read_text()
 
 
@@ -197,7 +197,7 @@ def test_kimi_session_end_discovers_and_summarizes(env):
     env.midgard("session-end", "--agent", "kimi", "--kimi", str(env.tmp / "none"),
                 stdin=json.dumps({"session_id": "k5", "cwd": str(env.tmp)}),
                 env={"KIMI_CODE_HOME": str(env.home / ".kimi-code")})
-    [entry] = env.wait_for("*/general-kimi-*.md")
+    [entry] = env.wait_for("*/*-general-fix-login.md")
     assert 'logged_by: "auto-fallback"' in entry.read_text()
     log = (env.home / ".midgard" / "midgard.log").read_text()
     assert "summarize: kimi " in log
@@ -264,7 +264,8 @@ def test_kimi_checkpoint_skill_names_its_own_thread_file(env):
     assert "thread-path --agent kimi" in skill and "`agent: kimi`" in skill
     start = json.loads(env.midgard("session-start", "--agent", "kimi", stdin=json.dumps(
         {"session_id": "k-path", "cwd": str(env.tmp)})).stdout)["hookSpecificOutput"]["additionalContext"]
-    assert env.midgard("thread-path", "--client", "kimi", "--session-id", "k-path").stdout.strip() in start
+    path = env.midgard("thread-path", "--client", "kimi", "--session-id", "k-path").stdout.strip()
+    assert path.rsplit("/", 1)[1][4:] in start
 
 
 def test_kimi_and_codex_installs_run_one_at_a_time(env):

@@ -113,7 +113,7 @@ def test_session_end_writes_fallback_entry(env):
     ])
     env.midgard("session-end", "--claude", str(env.tmp / "no-such-claude"),
                 stdin=json.dumps({"session_id": "s1", "cwd": str(repo), "transcript_path": str(t)}))
-    [entry] = env.wait_for("2026-03-02/app-claude-*.md")
+    [entry] = env.wait_for("2026-03-02/1400-app-*.md")
     text = entry.read_text()
     assert 'logged_by: "auto-fallback"' in text and "src/login.ts" in text
     assert "ghp_abcdef" not in text and "supersecretvalue" not in text
@@ -131,7 +131,7 @@ def test_resumed_session_is_dated_by_latest_stretch(env):
     ])
     env.midgard("session-end", "--claude", str(env.tmp / "none"),
                 stdin=json.dumps({"session_id": "r1", "cwd": str(env.tmp), "transcript_path": str(t)}))
-    [entry] = env.wait_for("2026-03-10/general-claude-*.md")
+    [entry] = env.wait_for("2026-03-10/0900-general-*.md")
     assert "back again" in entry.read_text() and "old work" not in entry.read_text()
     assert not (env.vault / "Daily" / "2026-01-05").exists()
 
@@ -205,7 +205,7 @@ def test_checkpoint_is_replaced_by_summary(env):
     job.write_text(json.dumps({"session_id": "s2abcdef", "cwd": str(env.tmp), "transcript_path": str(t)}))
     env.midgard("summarize", str(job), "--claude", str(env.tmp / "none"))
     files = sorted(p.name for p in day.glob("*.md"))
-    assert files == ["1400-general-s2abcdef.md"]
+    assert len(files) == 1 and files[0] != "1400-general-s2abcdef.md"
     assert 'logged_by: "auto-fallback"' in (day / files[0]).read_text()
 
 
@@ -220,7 +220,7 @@ def test_summary_from_claude_cli(env):
     job = env.tmp / "job.json"
     job.write_text(json.dumps({"session_id": "s3", "cwd": str(env.tmp), "transcript_path": str(t)}))
     env.midgard("summarize", str(job), "--claude", str(stub))
-    [entry] = list((env.vault / "Daily" / "2026-03-02").glob("general-claude-*.md"))
+    [entry] = list((env.vault / "Daily" / "2026-03-02").glob("1400-general-login-fix.md"))
     text = entry.read_text()
     assert 'logged_by: "auto"' in text and "### Decisions" in text and "Use PKCE" in text
 
@@ -575,7 +575,7 @@ def test_gemini_transcript_and_backend_stub(env):
     job = env.tmp / "job.json"
     job.write_text(json.dumps({"session_id": "g1", "agent": "gemini", "cwd": str(env.tmp), "transcript_path": str(t)}))
     env.midgard("summarize", str(job), "--backend", "gemini", "--cli", str(stub), "--agent", "gemini")
-    [entry] = list((env.vault / "Daily" / "2026-03-04").glob("general-gemini-*.md"))
+    [entry] = list((env.vault / "Daily" / "2026-03-04").glob("1500-general-gemini-sync.md"))
     text = entry.read_text()
     assert 'agent: "gemini"' in text and 'logged_by: "auto"' in text and "Use gemini -p" in text
 
@@ -595,7 +595,7 @@ def test_custom_backend_in_config(env):
     job = env.tmp / "job.json"
     job.write_text(json.dumps({"session_id": "cx1", "agent": "claude", "cwd": str(env.tmp), "transcript_path": str(t)}))
     env.midgard("summarize", str(job), "--backend", "codex")
-    [entry] = list((env.vault / "Daily" / "2026-03-05").glob("general-claude-*.md"))
+    [entry] = list((env.vault / "Daily" / "2026-03-05").glob("1100-general-codex-run.md"))
     assert 'title: "Codex run"' in entry.read_text() and "Test custom backend." in entry.read_text()
 
 
@@ -707,7 +707,7 @@ def test_gemini_checkpoint_is_replaced_by_the_session_summary(env):
     ctx = env.midgard("session-start", "--agent", "gemini",
                       stdin=json.dumps({"session_id": "g-check", "cwd": str(env.tmp)})).stdout
     path = env.midgard("thread-path", "--agent", "gemini", "--session-id", "g-check").stdout.strip()
-    assert path in ctx
+    assert Path(path).name[4:] in ctx            # the names start with the time, which may tick over
     t = env.transcript([user("fix login", "2026-03-02T14:00:00Z"), user("thanks", "2026-03-02T14:05:00Z")])
     checkpoint = env.vault / "Daily" / "2026-03-02" / "early.md"
     checkpoint.parent.mkdir(parents=True)
@@ -717,3 +717,30 @@ def test_gemini_checkpoint_is_replaced_by_the_session_summary(env):
     env.midgard("summarize", str(job), "--backend", "gemini", "--cli", str(env.tmp / "none"))
     [entry] = checkpoint.parent.glob("*.md")
     assert 'agent: "gemini"' in entry.read_text() and "early" not in entry.read_text()
+
+
+def test_codex_checkpoints_started_together_get_their_own_files(env):
+    """Codex session ids start with a timestamp, so sessions started close together share their first characters."""
+    m = load_module(env)
+    start = m.dt.datetime(2026, 3, 2, 14, 16)
+    ids = ("019cb0f2-1111-7000-8000-000000000001", "019cb0f2-2222-7000-8000-000000000002")
+    paths = {m.session_thread_path(start, "app", "codex", sid).name for sid in ids}
+    assert len(paths) == 2 and all(name.startswith("1416-app-codex-") for name in paths)
+    assert m.session_thread_path(start, "app", "claude", "s2abcdef-99").name == "1416-app-s2abcdef.md"
+
+
+def test_sessions_ending_together_with_the_same_title_keep_their_own_entries(env):
+    env.init()
+    t = env.transcript([user("fix login", "2026-03-02T14:00:00Z"), user("thanks", "2026-03-02T14:05:00Z")])
+    jobs = []
+    for n in range(6):
+        job = env.tmp / f"job{n}.json"
+        job.write_text(json.dumps({"session_id": f"same-title-{n}", "cwd": str(env.tmp), "transcript_path": str(t)}))
+        jobs.append(job)
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        list(pool.map(lambda job: env.midgard("summarize", str(job), "--claude", str(env.tmp / "none")), jobs))
+    entries = list((env.vault / "Daily" / "2026-03-02").glob("*.md"))
+    assert sorted(p.name for p in entries) == ["1400-general-fix-login-v2.md", "1400-general-fix-login-v3.md",
+        "1400-general-fix-login-v4.md", "1400-general-fix-login-v5.md", "1400-general-fix-login-v6.md",
+        "1400-general-fix-login.md"]
+    assert len({m.group() for p in entries if (m := re.search("same-title-[0-9]", p.read_text()))}) == 6
