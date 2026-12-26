@@ -444,11 +444,12 @@ def window_start(stamps, gap_hours: float = SESSION_GAP_HOURS):
     return start
 
 
-def parse_transcript(path: Path) -> dict:
-    out = {"turns": [], "files": [], "stamps": [], "user_turns": 0,
-           "first_user": "", "cwd": None, "branch": None}
-    raw = []   # (ts, kind, payload) so the old part of a resumed session can be dropped
-    _parse_lines(path, out, raw)
+def empty_transcript() -> dict:
+    return {"turns": [], "files": [], "stamps": [], "user_turns": 0,
+            "first_user": "", "cwd": None, "branch": None}
+
+
+def finish_transcript(out: dict, raw: list) -> dict:
     start = window_start(out["stamps"])
     keep = [r for r in raw if start is None or r[0] is None or r[0] >= start]
     for ts, kind, payload in keep:
@@ -456,8 +457,8 @@ def parse_transcript(path: Path) -> dict:
             out["user_turns"] += 1
             out["first_user"] = out["first_user"] or payload
             out["turns"].append(("USER", payload[:4000]))
-        elif kind == "claude":
-            out["turns"].append(("CLAUDE", payload[:2000]))
+        elif kind in ("claude", "kimi"):
+            out["turns"].append((kind.upper(), payload[:2000]))
         elif kind == "file":
             if payload not in out["files"]:
                 out["files"].append(payload)
@@ -466,6 +467,130 @@ def parse_transcript(path: Path) -> dict:
     out["start"] = start
     out["end"] = max(out["stamps"]) if out["stamps"] else None
     return out
+
+
+def parse_transcript(path: Path) -> dict:
+    if path.name == "wire.jsonl":
+        return parse_kimi_transcript(path)
+    out = empty_transcript()
+    raw = []   # (ts, kind, payload) so the old part of a resumed session can be dropped
+    _parse_lines(path, out, raw)
+    return finish_transcript(out, raw)
+
+
+def parse_kimi_ts(value):
+    if isinstance(value, str):
+        try:
+            value = float(value)
+        except ValueError:
+            return parse_ts(value)
+    if not isinstance(value, (int, float)) or isinstance(value, bool):
+        return None
+    try:
+        seconds = value / 1000 if abs(value) >= 100_000_000_000 else value
+        return dt.datetime.fromtimestamp(seconds, dt.timezone.utc).astimezone(TZ)
+    except (OverflowError, OSError, ValueError):
+        return None
+
+
+def kimi_text(content) -> str:
+    if isinstance(content, str):
+        return content.strip()
+    if not isinstance(content, list):
+        return ""
+    parts = []
+    for part in content:
+        if isinstance(part, str):
+            parts.append(part)
+        elif isinstance(part, dict) and part.get("type") == "text" and isinstance(part.get("text"), str):
+            parts.append(part["text"])
+    return "\n".join(parts).strip()
+
+
+def kimi_origin_allowed(*objects) -> bool:
+    for obj in objects:
+        origin = obj.get("origin") if isinstance(obj, dict) else None
+        kind = origin.get("kind") if isinstance(origin, dict) else origin
+        if kind in ("injection", "system"):
+            return False
+    return True
+
+
+def parse_kimi_transcript(path: Path) -> dict:
+    out = empty_transcript()
+    raw = []
+    seen_prompts = set()
+    last_ts = None
+    with open(path, encoding="utf-8", errors="replace") as f:
+        for line in f:
+            try:
+                e = json.loads(line)
+            except Exception:
+                continue
+            if not isinstance(e, dict):
+                continue
+            agent_id = e.get("agent_id", e.get("agentId"))
+            if agent_id not in (None, "", "main"):
+                continue
+            out["cwd"] = e.get("cwd") or out["cwd"]
+            out["branch"] = e.get("gitBranch") or out["branch"]
+            event_type = e.get("type")
+            if event_type not in ("turn.prompt", "context.append_message", "context.append_loop_event"):
+                continue
+
+            ts = parse_kimi_ts(e.get("time"))
+            if ts:
+                out["stamps"].append(ts)
+                last_ts = ts
+            ts = ts or last_ts
+
+            if event_type == "turn.prompt":
+                if not kimi_origin_allowed(e):
+                    continue
+                text = kimi_text(e.get("input"))
+                normalized = re.sub(r"\s+", " ", text).strip()
+                if normalized and normalized not in seen_prompts:
+                    seen_prompts.add(normalized)
+                    raw.append((ts, "user", text))
+                continue
+
+            if event_type == "context.append_message":
+                message = e.get("message") or {}
+                role = message.get("role")
+                if role not in ("user", "assistant") or not kimi_origin_allowed(e, message):
+                    continue
+                text = kimi_text(message.get("content"))
+                if not text:
+                    continue
+                if role == "user":
+                    normalized = re.sub(r"\s+", " ", text).strip()
+                    if normalized in seen_prompts:
+                        continue
+                    seen_prompts.add(normalized)
+                    raw.append((ts, "user", text))
+                else:
+                    raw.append((ts, "kimi", text))
+                continue
+
+            event = e.get("event") or {}
+            if not kimi_origin_allowed(e, event):
+                continue
+            if event.get("type") == "content.part":
+                part = event.get("part") or {}
+                if part.get("type") == "text":
+                    text = kimi_text(part.get("text"))
+                    if text:
+                        raw.append((ts, "kimi", text))
+            elif event.get("type") == "tool.call":
+                name = event.get("name", "")
+                inp = event.get("args") or {}
+                fp = inp.get("file_path") or inp.get("notebook_path") or inp.get("path")
+                if name in ("Edit", "Write", "MultiEdit", "NotebookEdit", "ApplyPatch") and fp:
+                    raw.append((ts, "file", fp))
+                detail = fp or inp.get("command") or inp.get("pattern") or inp.get("url") \
+                    or inp.get("description") or ""
+                raw.append((ts, "tool", f"{name} {str(detail)[:200]}".strip()))
+    return finish_transcript(out, raw)
 
 
 def _parse_lines(path: Path, out: dict, raw: list) -> None:

@@ -66,3 +66,51 @@ def test_kimi_end_discovers_official_wire_layout(env):
     m.STATE_DIR = env.home / ".midgard"
     with mock.patch.dict(os.environ, {"KIMI_CODE_HOME": str(env.home / ".kimi-code")}):
         assert m.kimi_transcript({"session_id": "k3"}) == wire
+
+
+def test_parse_kimi_wire_filters_noise_and_collects_files(env):
+    env.init()
+    m = load_module(env)
+    wire = env.tmp / "wire.jsonl"
+    records = [
+        {"type": "metadata", "protocol_version": "1.5", "created_at": 1760000000000},
+        {"type": "turn.prompt", "time": 1772431200000, "input": [{"type": "text", "text": "Fix login"}],
+         "origin": {"kind": "user"}},
+        {"type": "context.append_message", "time": 1772431200001,
+         "message": {"role": "user", "content": [{"type": "text", "text": "Fix login"}],
+                     "origin": {"kind": "user"}}},
+        {"type": "turn.prompt", "time": 1772431200002,
+         "input": [{"type": "text", "text": "injected"}], "origin": {"kind": "injection"}},
+        {"type": "context.append_loop_event", "time": 1772431201000,
+         "event": {"type": "content.part", "part": {"type": "think", "think": "private reasoning"}}},
+        {"type": "context.append_loop_event", "time": 1772431202000,
+         "event": {"type": "content.part", "part": {"type": "text", "text": "I found the redirect loop."}}},
+        {"type": "context.append_loop_event", "time": 1772431203000,
+         "event": {"type": "tool.call", "name": "Edit", "args": {"file_path": "src/login.ts"}}},
+        {"type": "turn.prompt", "time": 1772431204000,
+         "input": [{"type": "text", "text": "Add a test"}], "origin": {"kind": "user"}},
+    ]
+    wire.write_text("\n".join(json.dumps(r) for r in records), encoding="utf-8")
+    data = m.parse_transcript(wire)
+    assert data["user_turns"] == 2 and data["first_user"] == "Fix login"
+    assert data["files"] == ["src/login.ts"]
+    digest = m.build_digest(data["turns"])
+    assert "redirect loop" in digest and "private reasoning" not in digest and "injected" not in digest
+
+
+def test_kimi_latest_stretch_omits_old_work(env):
+    env.init()
+    m = load_module(env)
+    old = 1767225600000
+    new = old + 7 * 60 * 60 * 1000
+    wire = env.kimi_wire("latest", [
+        {"type": "turn.prompt", "time": old, "input": "old work", "origin": {"kind": "user"}},
+        {"type": "turn.prompt", "time": old + 1000, "input": "more old work", "origin": {"kind": "user"}},
+        {"type": "turn.prompt", "time": new, "input": "new work", "origin": {"kind": "user"}},
+        {"type": "turn.prompt", "time": new + 1000, "input": "finish new work", "origin": {"kind": "user"}},
+    ])
+    data = m.parse_transcript(wire)
+    digest = m.build_digest(data["turns"])
+    assert data["user_turns"] == 2 and data["first_user"] == "new work"
+    assert data["start"].timestamp() * 1000 == new
+    assert "new work" in digest and "old work" not in digest
