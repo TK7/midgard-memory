@@ -78,7 +78,7 @@ See the [Kimi walkthrough](walkthrough-kimi.md) for the complete hook and transc
 
 If Vibe is not on `PATH`, pass `--vibe-cli /path/to/vibe`. Midgard otherwise lets Vibe choose its model; pass `--vibe-model <model>` only when you want to pin one. Claude's `summary_model` default is never sent to Vibe.
 
-Repeat the relevant installer on every computer that uses the agent. Rerun it after updating Midgard. `--dry-run` shows what would change, and each mode's `--uninstall` removes only that host's Midgard-owned additions. Existing unowned configuration and skill-name collisions are left alone.
+Repeat this step on every computer that uses the agent. Rerun it after updating Midgard. `--dry-run` shows what would change, and `--uninstall` removes everything it added for Claude Code, plus the scheduled jobs. For other agents, use `--target gemini,antigravity --uninstall`, `--kimi --uninstall` or `--mistral --uninstall`, which leave the shared scheduled jobs running, or `--target all --uninstall` to remove every `--target` agent and the jobs. Existing unowned configuration and skill-name collisions are left alone.
 
 See the [Vibe walkthrough](walkthrough-vibe.md) for the complete hook and transcript lifecycle.
 

@@ -9,6 +9,7 @@ machine: "{{machine}}"
 repo: "{{repo}}"
 branch: "{{branch}}"
 session_id: "{{session_id}}"
+agent: "{{agent}}"
 logged_by: checkpoint
 ---
 ## {{HH:MM}} · [[Projects/{{project}}/Memory|{{project}}]] · {{title}}

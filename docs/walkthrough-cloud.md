@@ -48,6 +48,8 @@ python3 <vault>/_system/midgard.py onboard my-app --repo .
 | `.claude/settings.json` | Registers that script as a SessionStart hook, merged with any hooks already there. |
 | `CLAUDE.md` | A marked Midgard section: how to log and publish an entry, and never to edit Memory files. |
 
+These files are for Claude Code. To use Antigravity or Gemini CLI in the repo as well, add `--agents all`, which also writes `.agents/`, `.gemini/settings.json` and a Midgard section in `AGENTS.md`. If `CLAUDE.md` and `AGENTS.md` are the same file, it keeps the Claude section.
+
 Commit the kit and merge it into the branch your cloud sessions start from. `onboard` is safe to rerun.
 
 You can do all of this from a cloud session too, with no local clone. Start a session on the project repo and say:

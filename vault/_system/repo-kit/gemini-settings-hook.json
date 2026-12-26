@@ -1,0 +1,17 @@
+{
+  "hooks": {
+    "SessionStart": [
+      {
+        "matcher": "startup|resume|clear",
+        "hooks": [
+          {
+            "name": "midgard-session-start",
+            "type": "command",
+            "command": "bash \"$GEMINI_PROJECT_DIR/.agents/midgard-start.sh\" gemini",
+            "timeout": 60000
+          }
+        ]
+      }
+    ]
+  }
+}
