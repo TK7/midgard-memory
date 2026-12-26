@@ -20,7 +20,7 @@ An agent that writes its own long-term memory accumulates noise: one-off facts, 
 
 ## One file per session
 
-Writing every session into a shared daily file means two computers, or two cloud sessions, edit the same file at once, and sync tools make conflict copies. Instead, each session writes its own file and the daily note embeds them (`![[…]]`). It reads like one page with a section per session, and it can't conflict.
+Each session writes its own file, named by start time, project and title so it's easy to find in Obsidian. Later checkpoints update the same file, and the final summary replaces it. Midgard matches them by the agent and session ID in the file's properties. A separate generated index for each day lists the thread files. With several computers, one can be designated to maintain it. The daily note embeds that index alongside handwritten notes.
 
 ## Global vs project, with explicit overrides
 
@@ -32,7 +32,7 @@ Every session loads Memory files, so each line has a recurring cost. Caps (200 g
 
 ## Summaries happen after the session, in the background
 
-End-of-session hooks have very little time. The hook just queues a job, and a detached process summarizes the transcript with the originating agent's CLI. Claude uses `claude -p` with hooks disabled; Kimi uses `kimi -p --stdin` and Mistral's Vibe `vibe -p`, with a child-environment guard in every case so summaries can't trigger themselves. If the call fails, a basic entry is still written. Resumed sessions are dated by their latest stretch of work.
+End-of-session hooks have very little time. The hook just queues a job, and a detached process summarizes the transcript with the originating agent's CLI. Claude uses `claude -p` and Codex uses `codex exec`, both with hooks disabled; Kimi uses `kimi -p --stdin` and Mistral's Vibe `vibe -p`, with a child-environment guard, so summaries can't trigger themselves. If the call fails, a basic entry is still written. Resumed sessions are dated by their latest stretch of work: resuming on a later day moves the entry to that day.
 
 ## Small host adapters around one shared core
 
@@ -44,7 +44,7 @@ Model selection stays host-specific. Claude retains its configured `sonnet` defa
 
 ## Cloud sessions log as they go
 
-A cloud sandbox can stop without warning, so cloud sessions write and publish their entry at the end of each task instead of relying on an end-of-session hook. They only ever add files, so parallel pushes don't conflict.
+A cloud sandbox can stop without warning, so sessions can publish a checkpoint while work is in progress. Publishing uses an isolated Git worktree and commits the intended session path. If another session wins the push race, Midgard fetches and rebases its own commit. If Git can't merge a conflict on the same session file, the local checkpoint is still available for review and retry.
 
 ## Git data outside the vault, one sync computer
 

@@ -5,6 +5,8 @@ from unittest import mock
 
 import pytest
 
+from conftest import kimi_prompt
+
 from test_midgard import load_module
 
 
@@ -232,10 +234,41 @@ def scheduled(env, *args):
 def test_kimi_uninstall_leaves_shared_and_claude_jobs(env):
     env.init()
     assert scheduled(env, "--kimi", "--uninstall") == ["remove review-kimi"]
-    assert scheduled(env, "--uninstall") == ["remove git-sync", "remove review"]
+    assert scheduled(env, "--uninstall") == ["remove git-sync", "remove review", "remove daily-index"]
 
 
 def test_kimi_review_has_its_own_job(env):
     env.init()
     assert scheduled(env, "--kimi", "--reviews", "--kimi-cli", "kimi-bin") == ["schedule review-kimi"]
     assert scheduled(env, "--reviews", "--claude", "claude-bin") == ["schedule review"]
+
+
+def test_kimi_checkpoint_is_replaced_by_the_session_summary(env):
+    env.init()
+    wire = env.kimi_wire("k-checkpoint", [kimi_prompt("fix login", 1772431200000), kimi_prompt("thanks", 1772431201000)])
+    checkpoint = env.vault / "Daily" / "2026-03-02" / "early.md"
+    checkpoint.parent.mkdir(parents=True)
+    checkpoint.write_text('---\ntype: thread\nproject: _general\nagent: kimi\nsession_id: k-checkpoint\n---\nearly\n')
+    job = env.tmp / "job.json"
+    job.write_text(json.dumps({"session_id": "k-checkpoint", "cwd": str(env.tmp),
+                               "transcript_path": str(wire), "agent": "kimi"}))
+    env.midgard("summarize", str(job), "--kimi", str(env.tmp / "none"))
+    [entry] = (env.vault / "Daily" / "2026-03-02").glob("*.md")
+    assert 'agent: "kimi"' in entry.read_text() and "early" not in entry.read_text()
+
+
+def test_kimi_checkpoint_skill_names_its_own_thread_file(env):
+    env.init()
+    env.kimi()
+    skill = (env.home / ".kimi-code" / "skills" / "midgard-log" / "SKILL.md").read_text(encoding="utf-8")
+    assert "thread-path --agent kimi" in skill and "`agent: kimi`" in skill
+    start = json.loads(env.midgard("session-start", "--agent", "kimi", stdin=json.dumps(
+        {"session_id": "k-path", "cwd": str(env.tmp)})).stdout)["hookSpecificOutput"]["additionalContext"]
+    path = env.midgard("thread-path", "--client", "kimi", "--session-id", "k-path").stdout.strip()
+    assert path.rsplit("/", 1)[1][4:] in start
+
+
+def test_kimi_and_codex_installs_run_one_at_a_time(env):
+    env.init()
+    r = env.install("--kimi", "--client", "codex", check=False)
+    assert r.returncode != 0 and not (env.home / ".kimi-code").exists()

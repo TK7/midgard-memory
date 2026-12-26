@@ -9,5 +9,5 @@ date: {{date:YYYY-MM-DD}}
 
 ## Threads
 <!-- threads:start -->
-_No threads yet._
+![[Daily/_indexes/{{date:YYYY-MM-DD}}]]
 <!-- threads:end -->

@@ -3,6 +3,7 @@
 
     python3 install.py --init           first time only: owner name, memory repo, timezone
     python3 install.py                  wire Claude Code on this computer to the vault
+    python3 install.py --client codex   wire local Codex to the vault
     python3 install.py --target all     wire Claude Code, Gemini CLI, and Antigravity
     python3 install.py --target gemini,antigravity   wire specific agents only
     python3 install.py --kimi           wire local Kimi Code CLI/Desktop instead
@@ -10,7 +11,8 @@
     python3 install.py --git-sync URL   make this the one computer that syncs the vault with
                                         GitHub every 5 minutes (vault in a synced folder)
     python3 install.py --git-only       the vault is itself a git clone: sync it every 5 minutes
-    python3 install.py --reviews        run the weekly review on a schedule via configured backend
+    python3 install.py --daily-index    make this computer responsible for the daily index
+    python3 install.py --reviews        run the weekly review on a schedule with the configured backend, or the --kimi/--mistral agent
     python3 install.py --dry-run        show what would change
     python3 install.py --uninstall      remove Claude's wiring and the scheduled jobs (--target all:
                                         every --target agent; --kimi or --mistral: only that one)
@@ -32,6 +34,7 @@ import json
 import os
 import platform
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -57,6 +60,7 @@ DEFAULT_CONFIG = {
     "review_time": "18:40",
     "git_dir": "~/.midgard/git",
     "sync_host": "",
+    "daily_index_host": "",
 }
 PLACEHOLDERS = ("{{OWNER}}", "{{MEMORY_REPO}}")
 VALID_TARGETS = ("claude", "gemini", "antigravity")
@@ -333,6 +337,55 @@ def update_commands(claude_dir: Path, dry: bool, remove: bool) -> None:
                 .replace("{{VAULT}}", posix(VAULT))
                 .replace("{{PYTHON}}", posix(sys.executable)))
         write(dest, text, dry, posix(dest))
+
+
+def update_codex_hooks(path: Path, vault: Path, cli: str | None, model: str | None,
+                       dry: bool, remove: bool) -> None:
+    if remove and not path.exists():
+        return
+    try:
+        settings = json.loads(path.read_text(encoding="utf-8-sig")) if path.exists() else {}
+        hooks = settings.get("hooks", {})
+        if not isinstance(hooks, dict):
+            raise ValueError("hooks must be an object")
+    except (AttributeError, ValueError) as exc:
+        sys.exit(f"{path} is not a valid Codex hooks file ({exc}); fix it and rerun.")
+
+    args = [sys.executable, str(SCRIPT), "--vault", str(vault)]
+    for event, action, label in (("SessionStart", "session-start", "Loading Midgard memory"),
+                                 ("SessionEnd", "session-end", "Queuing Midgard summary")):
+        command = args + [action, "--client", "codex"]
+        handler = {"type": "command", "timeout": 15 if event == "SessionStart" else 3, "statusMessage": label}
+        group = {"hooks": [handler]}
+        if event == "SessionStart":
+            group["matcher"] = "startup|resume|clear|compact|fork"
+        else:
+            if cli:
+                command += ["--codex", cli]
+            if model:
+                command += ["--model", model]
+        if os.name == "nt":   # Codex's native Windows shell is PowerShell.
+            handler["command"] = "& " + " ".join("'" + arg.replace("'", "''") + "'" for arg in command)
+        else:
+            handler["command"] = shlex.join(command)
+
+        updated = []
+        for existing in hooks.get(event, []):
+            remaining = [h for h in existing.get("hooks", [])
+                         if h.get("statusMessage") != label or "midgard.py" not in h.get("command", "")]
+            if remaining or not existing.get("hooks"):
+                updated.append({**existing, "hooks": remaining} if "hooks" in existing else existing)
+        if not remove:
+            updated.append(group)
+        if updated:
+            hooks[event] = updated
+        else:
+            hooks.pop(event, None)
+    if hooks:
+        settings["hooks"] = hooks
+    else:
+        settings.pop("hooks", None)
+    write(path, json.dumps(settings, indent=2) + "\n", dry, posix(path))
 
 
 def _parse_command_md(src: Path) -> tuple[dict, str]:
@@ -771,7 +824,8 @@ def main() -> None:
                     help="comma-separated agents to wire: claude, gemini, antigravity, or all (default: claude)")
     ap.add_argument("--git-sync", metavar="REMOTE_URL", help="make this the computer that syncs the vault with GitHub")
     ap.add_argument("--git-only", action="store_true", help="the vault is a git clone; sync it on a schedule")
-    ap.add_argument("--force", action="store_true", help="with --git-sync: take over as the sync computer")
+    ap.add_argument("--daily-index", action="store_true", help="make this computer responsible for daily indexes")
+    ap.add_argument("--force", action="store_true", help="take over the requested sync or index role")
     ap.add_argument("--reviews", action="store_true", help="schedule the weekly review via configured backend")
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--uninstall", action="store_true")
@@ -790,7 +844,12 @@ def main() -> None:
                     help=argparse.SUPPRESS)
     ap.add_argument("--vibe-model", default="", help="model for Vibe summaries and reviews (default: CLI choice)")
     ap.add_argument("--claude", help="path to the claude CLI (default: found on PATH)")
-    ap.add_argument("--model", help="model for session summaries (default: config summary_model)")
+    ap.add_argument("--model", help="model for session summaries")
+    ap.add_argument("--client", choices=("claude", "codex"), default="claude")
+    ap.add_argument("--codex", help="path to the Codex CLI (default: found on PATH)")
+    ap.add_argument("--vault", type=Path, help="with --client codex: use an existing vault")
+    ap.add_argument("--codex-dir", type=Path, default=os.environ.get("CODEX_HOME") or Path.home() / ".codex",
+                    help="Codex configuration directory (default: CODEX_HOME or ~/.codex)")
     ap.add_argument("--claude-dir", default=str(Path.home() / ".claude"), help=argparse.SUPPRESS)
     ap.add_argument("--gemini-dir", default=str(Path.home() / ".gemini"), help=argparse.SUPPRESS)
     ap.add_argument("--antigravity-dir", default=str(Path.home() / ".gemini" / "config"), help=argparse.SUPPRESS)
@@ -799,11 +858,51 @@ def main() -> None:
 
     if sys.version_info < (3, 10):
         sys.exit("Python 3.10 or newer is needed.")
-    print(f"Midgard vault: {posix(VAULT)}")
+    if args.vault and args.client != "codex":
+        ap.error("--vault requires --client codex")
+    vault = args.vault.expanduser().resolve() if args.vault else VAULT
+    print(f"Midgard vault: {posix(vault)}")
     print(f"Python:        {posix(sys.executable)}")
 
     if args.kimi and args.mistral:
         ap.error("--kimi and --mistral are separate installs; run one at a time")
+    if args.daily_index:
+        if any((args.init, args.git_sync, args.vault, args.reviews, args.uninstall, args.kimi, args.mistral, args.target != "claude",
+                args.client == "codex")):
+            ap.error("Run --daily-index separately from initialization and client setup. It can accompany --git-only.")
+        if not (VAULT / "Memory.md").is_file():
+            sys.exit("Run --daily-index from a vault with a Memory.md file.")
+        if args.git_only:
+            check_git_only()
+        index_cfg = load_config()
+        index_host = index_cfg.get("daily_index_host") or index_cfg.get("sync_host")
+        if index_host and index_host != platform.node() and not args.force:
+            sys.exit(f"{index_host} already handles daily indexes. Use --force to move the job here.")
+        if not args.dry_run:
+            index_cfg["daily_index_host"] = platform.node()
+            save_config(index_cfg)
+        print(f"  {'would designate' if args.dry_run else 'designated'} this computer to update daily indexes")
+        if not args.no_schedule:
+            if args.git_only:
+                schedule("git-sync", ["git-sync"], every_minutes=5, dry=args.dry_run)
+            else:
+                schedule("daily-index", ["daily", "--all"], every_minutes=5, dry=args.dry_run)
+        return
+
+    if args.client == "codex":
+        if any((args.init, args.git_sync, args.git_only, args.reviews, args.claude, args.kimi, args.mistral, args.target != "claude")):
+            ap.error("--client codex configures local hooks; run initialization and scheduled jobs separately")
+        if not args.uninstall and not (vault / "Memory.md").is_file():
+            sys.exit(f"Could not find Memory.md in {vault}; specify the Midgard vault root with --vault.")
+        codex = args.codex or shutil.which("codex")
+        if not codex and not args.uninstall:
+            print("  Codex CLI not found. Logging will use basic entries unless Codex is on PATH or set with --codex.")
+        update_codex_hooks(args.codex_dir.expanduser() / "hooks.json", vault, codex, args.model,
+                           args.dry_run, args.uninstall)
+        if not (args.uninstall or args.dry_run):
+            print("Review the Midgard hooks in Codex under /hooks or Settings > Hooks.")
+        return
+
     if args.init:
         run_init(args, args.dry_run)
         if not any([args.git_sync, args.git_only, args.reviews]):
@@ -876,7 +975,7 @@ def main() -> None:
     if args.uninstall:
         if sched:
             # git-sync and the shared review serve the whole vault, so removing another agent leaves them running.
-            jobs = ("review-kimi",) if args.kimi else ("review-mistral",) if args.mistral else ("git-sync", "review") if "claude" in targets else ()
+            jobs = ("review-kimi",) if args.kimi else ("review-mistral",) if args.mistral else ("git-sync", "review", "daily-index") if "claude" in targets else ()
             for name in jobs:
                 schedule(name, [], every_minutes=5, dry=args.dry_run, remove=True)
         print(f"Done. Midgard is unhooked from {', '.join(targets)} on this computer; the vault is untouched.")

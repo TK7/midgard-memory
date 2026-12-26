@@ -258,7 +258,7 @@ def scheduled(env, *args):
 def test_mistral_uninstall_leaves_shared_and_claude_jobs(env):
     env.init()
     assert scheduled(env, "--mistral", "--uninstall") == ["remove review-mistral"]
-    assert scheduled(env, "--uninstall") == ["remove git-sync", "remove review"]
+    assert scheduled(env, "--uninstall") == ["remove git-sync", "remove review", "remove daily-index"]
 
 
 def test_mistral_review_has_its_own_job(env):
@@ -281,3 +281,20 @@ def test_vibe_session_is_read_again_while_vibe_is_saving(env, monkeypatch):
     (session / "CURRENT").write_text("")                      # half-written
     monkeypatch.setattr("time.sleep", lambda _s: (session / "CURRENT").write_text(current))
     assert m.parse_transcript(session)["first_user"] == "Fix login"
+
+
+def test_mistral_and_codex_installs_run_one_at_a_time(env):
+    env.init()
+    r = env.install("--mistral", "--client", "codex", check=False)
+    assert r.returncode != 0 and not (env.home / ".vibe").exists()
+
+
+def test_mistral_checkpoint_skill_names_its_own_thread_file(env):
+    env.init()
+    env.mistral()
+    skill = (env.home / ".vibe" / "skills" / "midgard-log" / "SKILL.md").read_text(encoding="utf-8")
+    assert "thread-path --agent mistral" in skill and "`agent: mistral`" in skill
+    start = json.loads(env.midgard("session-start", "--agent", "mistral", stdin=json.dumps(
+        {"session_id": "v-path", "cwd": str(env.tmp)})).stdout)["hook_specific_output"]["additional_context"]
+    path = env.midgard("thread-path", "--agent", "mistral", "--session-id", "v-path").stdout.strip()
+    assert path.rsplit("/", 1)[1][4:] in start
