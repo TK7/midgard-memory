@@ -1,6 +1,6 @@
 # Troubleshooting
 
-Start with the log on the computer in question: `~/.midgard/midgard.log`. Scheduled jobs also log to `~/.midgard/git-sync.log` and `~/.midgard/review.log`.
+Start with the log on the computer in question: `~/.midgard/midgard.log`. Scheduled jobs also log to `~/.midgard/git-sync.log` and `~/.midgard/review.log` (`review-kimi.log` for Kimi).
 
 ## Claude or Kimi doesn't know the project
 

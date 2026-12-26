@@ -538,7 +538,8 @@ def main() -> None:
     sched = not args.no_schedule
     if args.uninstall:
         if sched:
-            for name in ("git-sync", "review"):
+            # git-sync and Claude's review serve the shared vault, so Kimi leaves them running.
+            for name in ("review-kimi",) if args.kimi else ("git-sync", "review"):
                 schedule(name, [], every_minutes=5, dry=args.dry_run, remove=True)
         agent = "Kimi" if args.kimi else "Claude"
         print(f"Done. Midgard is unhooked from {agent} Code on this computer; the vault is untouched.")
@@ -557,7 +558,7 @@ def main() -> None:
             review_args = ["review", "--agent", "kimi", "--kimi", kimi_cli]
             if model:
                 review_args += ["--model", model]
-            schedule("review", review_args, weekly=weekly, dry=args.dry_run)
+            schedule("review-kimi", review_args, weekly=weekly, dry=args.dry_run)
         else:
             if not claude_cli:
                 sys.exit("--reviews needs the claude CLI; pass --claude /path/to/claude")

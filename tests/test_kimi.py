@@ -215,3 +215,27 @@ def test_kimi_install_uses_kimi_code_home(env):
     assert result.returncode == 0, result.stdout + result.stderr
     assert (custom / "config.toml").exists()
     assert not (env.home / ".kimi-code" / "config.toml").exists()
+
+
+def scheduled(env, *args):
+    """The job lines a dry run prints, with scheduling switched on."""
+    import subprocess
+    import sys
+
+    out = subprocess.run([sys.executable, str(env.vault / "_system" / "install.py"), *args, "--dry-run",
+                          "--claude-dir", str(env.home / ".claude"), "--kimi-dir", str(env.home / ".kimi-code")],
+                         env=env.env, capture_output=True, text=True, encoding="utf-8", check=True,
+                         stdin=subprocess.DEVNULL, cwd=str(env.tmp)).stdout
+    return [" ".join(line.split()[1:3]) for line in out.splitlines() if "min)" in line or "s at " in line]
+
+
+def test_kimi_uninstall_leaves_shared_and_claude_jobs(env):
+    env.init()
+    assert scheduled(env, "--kimi", "--uninstall") == ["remove review-kimi"]
+    assert scheduled(env, "--uninstall") == ["remove git-sync", "remove review"]
+
+
+def test_kimi_review_has_its_own_job(env):
+    env.init()
+    assert scheduled(env, "--kimi", "--reviews", "--kimi-cli", "kimi-bin") == ["schedule review-kimi"]
+    assert scheduled(env, "--reviews", "--claude", "claude-bin") == ["schedule review"]

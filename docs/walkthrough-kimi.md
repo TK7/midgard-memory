@@ -110,7 +110,7 @@ The skills use the same templates, caps, review rules, and redaction contract as
 
 ## 7. Scheduled reviews
 
-`python _system/install.py --kimi --reviews` schedules the vault's weekly review with `review --agent kimi`. Quarterly checks run as part of the same review flow when due. Kimi receives only its own CLI flags; Claude's permission and allowed-tool flags are not used.
+`python _system/install.py --kimi --reviews` schedules the vault's weekly review with `review --agent kimi`, as its own `review-kimi` job. It doesn't replace a review already scheduled for Claude, so schedule reviews for one agent only unless you want both. Quarterly checks run as part of the same review flow when due. Kimi receives only its own CLI flags; Claude's permission and allowed-tool flags are not used.
 
 ## 8. Troubleshooting
 
