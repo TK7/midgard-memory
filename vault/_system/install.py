@@ -118,6 +118,93 @@ def update_claude_md(claude_dir: Path, dry: bool, remove: bool) -> None:
     write(path, text, dry, posix(path))
 
 
+def agents_md_block() -> str:
+    return (f"{START}\n"
+            "## Midgard memory\n"
+            f"Global tenets, always loaded:\n@{posix(VAULT)}/Memory.md\n\n"
+            f"The Midgard vault at {posix(VAULT)} holds per-project memory and daily thread logs. "
+            "SessionStart, Stop, and SessionEnd hooks load context and capture the session transcript. "
+            f"Memory.md files are review-controlled by {owner()}; durable rules go under Tenet candidates "
+            "in the thread log instead.\n\n"
+            "Available Midgard skills:\n"
+            "- `/skill:midgard-log [optional title]` — checkpoint the current session.\n"
+            "- `/skill:midgard-promote [review file]` — apply approved review items.\n"
+            "- `/skill:midgard-register-project <project-name>` — register the current repository.\n"
+            f"{END}")
+
+
+def update_agents_md(kimi_dir: Path, dry: bool, remove: bool) -> None:
+    path = kimi_dir / "AGENTS.md"
+    text = path.read_text(encoding="utf-8") if path.exists() else ""
+    text = strip_block(text)
+    if not remove:
+        text = (text.rstrip() + "\n\n" if text.strip() else "") + agents_md_block() + "\n"
+    write(path, text, dry, posix(path))
+
+
+TOML_START, TOML_END = "# midgard:start", "# midgard:end"
+
+
+def strip_toml_block(text: str) -> str:
+    if TOML_START in text and TOML_END in text:
+        pre, rest = text.split(TOML_START, 1)
+        text = pre.rstrip() + "\n" + rest.split(TOML_END, 1)[1].lstrip()
+    return text.rstrip() + "\n" if text.strip() else ""
+
+
+def toml_string(value: str) -> str:
+    return json.dumps(value, ensure_ascii=False)
+
+
+def update_kimi_config(kimi_dir: Path, kimi_cli, model: str, dry: bool, remove: bool) -> None:
+    path = kimi_dir / "config.toml"
+    text = path.read_text(encoding="utf-8") if path.exists() else ""
+    text = strip_toml_block(text)
+    if not remove:
+        py = q(sys.executable)
+        start = f"{py} {q(SCRIPT)} session-start --agent kimi"
+        stop = f"{py} {q(SCRIPT)} session-stop --agent kimi"
+        end = f"{py} {q(SCRIPT)} session-end --agent kimi"
+        if kimi_cli:
+            end += f" --kimi {q(kimi_cli)}"
+        if model:
+            end += f" --model {q(model)}"
+        rows = [("SessionStart", "startup|resume", start, 15),
+                ("Stop", None, stop, 15),
+                ("SessionEnd", "exit|archive", end, 15)]
+        block = [TOML_START]
+        for event, matcher, command, timeout in rows:
+            block += ["[[hooks]]", f"event = {toml_string(event)}"]
+            if matcher:
+                block += [f"matcher = {toml_string(matcher)}"]
+            block += [f"command = {toml_string(command)}", f"timeout = {timeout}", ""]
+        block += [TOML_END]
+        text = (text.rstrip() + "\n\n" if text.strip() else "") + "\n".join(block) + "\n"
+    write(path, text, dry, posix(path))
+
+
+def update_kimi_skills(kimi_dir: Path, dry: bool, remove: bool) -> None:
+    for src_dir in sorted((SYSTEM / "kimi-skills").iterdir()):
+        if not src_dir.is_dir():
+            continue
+        src = src_dir / "SKILL.md"
+        dest = kimi_dir / "skills" / src_dir.name / "SKILL.md"
+        existing = dest.read_text(encoding="utf-8") if dest.exists() else None
+        if existing is not None and MARKER not in existing:
+            print(f"  skipped    {posix(dest)} (exists and isn't Midgard's; rename it and rerun)")
+            continue
+        if remove:
+            if existing is not None:
+                print(f"  {'would remove' if dry else 'removed'}  {posix(dest)}")
+                if not dry:
+                    dest.unlink()
+            continue
+        text = (src.read_text(encoding="utf-8")
+                .replace("{{VAULT}}", posix(VAULT))
+                .replace("{{PYTHON}}", posix(sys.executable)))
+        write(dest, text, dry, posix(dest))
+
+
 def is_ours(group) -> bool:
     return "midgard.py" in json.dumps(group)
 
@@ -394,9 +481,13 @@ def main() -> None:
     ap.add_argument("--git-sync", metavar="REMOTE_URL", help="make this the computer that syncs the vault with GitHub")
     ap.add_argument("--git-only", action="store_true", help="the vault is a git clone; sync it on a schedule")
     ap.add_argument("--force", action="store_true", help="with --git-sync: take over as the sync computer")
-    ap.add_argument("--reviews", action="store_true", help="schedule the weekly review with claude -p")
+    ap.add_argument("--reviews", action="store_true", help="schedule the weekly review with the selected agent CLI")
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--uninstall", action="store_true")
+    ap.add_argument("--kimi", action="store_true", help="wire Kimi Code instead of Claude Code")
+    ap.add_argument("--kimi-cli", help="path to the kimi CLI (default: found on PATH)")
+    ap.add_argument("--kimi-dir", default=str(Path.home() / ".kimi-code"), help=argparse.SUPPRESS)
+    ap.add_argument("--kimi-model", default="", help="model for Kimi summaries and reviews (default: CLI choice)")
     ap.add_argument("--claude", help="path to the claude CLI (default: found on PATH)")
     ap.add_argument("--model", help="model for session summaries (default: config summary_model)")
     ap.add_argument("--claude-dir", default=str(Path.home() / ".claude"), help=argparse.SUPPRESS)
@@ -411,30 +502,44 @@ def main() -> None:
     if args.init:
         run_init(args, args.dry_run)
         if not any([args.git_sync, args.git_only, args.reviews]):
-            print("Next: run install.py again without --init to wire up Claude Code on this computer.")
+            flag = " --kimi" if args.kimi else ""
+            print(f"Next: run install.py{flag} again to wire up {'Kimi' if args.kimi else 'Claude'} Code "
+                  "on this computer.")
             return
 
     cfg = load_config()
     if not cfg.get("owner_name") and not args.uninstall:
         sys.exit("Run `install.py --init` first.")
-    claude_dir = Path(args.claude_dir).expanduser()
-    claude_cli = args.claude or shutil.which("claude")
-    model = args.model or cfg.get("summary_model") or "sonnet"
-    print(f"Claude CLI:    {posix(claude_cli) if claude_cli else 'NOT FOUND'}")
-    if not args.uninstall and not claude_cli:
-        print("  warning: claude isn't on PATH; session summaries will fall back to a basic entry.\n"
-              "           Rerun with --claude /path/to/claude to fix.")
-
-    update_claude_md(claude_dir, args.dry_run, args.uninstall)
-    update_settings(claude_dir, claude_cli, model, args.dry_run, args.uninstall)
-    update_commands(claude_dir, args.dry_run, args.uninstall)
+    if args.kimi:
+        kimi_dir = Path(args.kimi_dir).expanduser()
+        kimi_cli = args.kimi_cli or shutil.which("kimi")
+        model = args.kimi_model
+        print(f"Kimi CLI:      {posix(kimi_cli) if kimi_cli else 'NOT FOUND'}")
+        if not args.uninstall and not kimi_cli:
+            print("  warning: kimi isn't on PATH; session summaries will fall back to a basic entry.\n"
+                  "           Rerun with --kimi-cli /path/to/kimi to fix.")
+        update_kimi_config(kimi_dir, kimi_cli, model, args.dry_run, args.uninstall)
+        update_agents_md(kimi_dir, args.dry_run, args.uninstall)
+        update_kimi_skills(kimi_dir, args.dry_run, args.uninstall)
+    else:
+        claude_dir = Path(args.claude_dir).expanduser()
+        claude_cli = args.claude or shutil.which("claude")
+        model = args.model or cfg.get("summary_model") or "sonnet"
+        print(f"Claude CLI:    {posix(claude_cli) if claude_cli else 'NOT FOUND'}")
+        if not args.uninstall and not claude_cli:
+            print("  warning: claude isn't on PATH; session summaries will fall back to a basic entry.\n"
+                  "           Rerun with --claude /path/to/claude to fix.")
+        update_claude_md(claude_dir, args.dry_run, args.uninstall)
+        update_settings(claude_dir, claude_cli, model, args.dry_run, args.uninstall)
+        update_commands(claude_dir, args.dry_run, args.uninstall)
 
     sched = not args.no_schedule
     if args.uninstall:
         if sched:
             for name in ("git-sync", "review"):
                 schedule(name, [], every_minutes=5, dry=args.dry_run, remove=True)
-        print("Done. Midgard is unhooked from Claude Code on this computer; the vault is untouched.")
+        agent = "Kimi" if args.kimi else "Claude"
+        print(f"Done. Midgard is unhooked from {agent} Code on this computer; the vault is untouched.")
         return
     if args.git_sync:
         setup_git_hub(args.git_sync, args.force, args.dry_run)
@@ -443,12 +548,21 @@ def main() -> None:
     if (args.git_sync or args.git_only) and sched:
         schedule("git-sync", ["git-sync"], every_minutes=5, dry=args.dry_run)
     if args.reviews and sched:
-        if not claude_cli:
-            sys.exit("--reviews needs the claude CLI; pass --claude /path/to/claude")
         weekly = (cfg.get("review_day", "sunday").lower(), cfg.get("review_time", "18:40"))
-        schedule("review", ["review", "--claude", claude_cli], weekly=weekly, dry=args.dry_run)
+        if args.kimi:
+            if not kimi_cli:
+                sys.exit("--reviews needs the kimi CLI; pass --kimi-cli /path/to/kimi")
+            review_args = ["review", "--agent", "kimi", "--kimi", kimi_cli]
+            if model:
+                review_args += ["--model", model]
+            schedule("review", review_args, weekly=weekly, dry=args.dry_run)
+        else:
+            if not claude_cli:
+                sys.exit("--reviews needs the claude CLI; pass --claude /path/to/claude")
+            schedule("review", ["review", "--claude", claude_cli], weekly=weekly, dry=args.dry_run)
     if not args.dry_run:
-        print("Done. Start a new Claude Code session in a registered repo and ask:\n"
+        agent = "Kimi" if args.kimi else "Claude"
+        print(f"Done. Start a new {agent} Code session in a registered repo and ask:\n"
               "  \"What Midgard project is this?\"")
 
 

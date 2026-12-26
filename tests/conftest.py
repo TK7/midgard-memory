@@ -51,6 +51,15 @@ class Env:
             raise AssertionError(f"install {args} failed:\n{r.stdout}\n{r.stderr}")
         return r
 
+    def kimi(self, *args, check=True):
+        r = subprocess.run([sys.executable, str(self.vault / "_system" / "install.py"), "--kimi", *args,
+                            "--kimi-dir", str(self.home / ".kimi-code"), "--no-schedule"],
+                           env=self.env, capture_output=True, text=True, encoding="utf-8",
+                           stdin=subprocess.DEVNULL, cwd=str(self.tmp))
+        if check and r.returncode != 0:
+            raise AssertionError(f"install --kimi {args} failed:\n{r.stdout}\n{r.stderr}")
+        return r
+
     def init(self, repo="alex/midgard"):
         return self.install("--init", "--owner", "Alex", "--memory-repo", repo, "--timezone", "UTC")
 
