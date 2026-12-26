@@ -20,9 +20,21 @@ git clone https://github.com/you/midgard.git ~/Obsidian/Midgard
 python3 ~/Obsidian/Midgard/_system/install.py --git-only
 ```
 
-Each computer then syncs itself every 5 minutes (launchd, Task Scheduler or cron). Cloud sessions push to the same repo. Every session writes its own file, so clones don't conflict. Run `--init` on the first computer only; the others get its config through git.
+Each computer then syncs itself every 5 minutes (launchd, Task Scheduler or cron). Cloud sessions push to the same repo. Sessions use separate files so Git can integrate updates to different sessions. Run `--init` on the first computer only. The others get its config through Git.
 
 Phones only get the vault if something else syncs it there, for example a mobile git client.
+
+## Daily index ownership
+
+Each client writes only its session file during work. One designated computer creates `Daily/_indexes/YYYY-MM-DD.md` from the accumulated thread files. The daily note embeds the index; changes to the list leave the hand-written notes alone.
+
+| Vault setup | How to choose its index computer |
+| --- | --- |
+| GitHub bridge | The existing `--git-sync` computer owns the index and refreshes it after pulling. |
+| Git-only vault | Run `python3 _system/install.py --git-only --daily-index` on one computer. Other clones use plain `--git-only` and pull the index like any other file. |
+| Local vault or Obsidian Sync without Git | Run `python3 _system/install.py --daily-index` on one computer. It refreshes the index every five minutes. You can also use `midgard.py daily` for a manual refresh on that computer. |
+
+When upgrading an existing vault, update the vault's runtime, reinstall your client hooks, and refresh any copied Claude project kit. The first refresh replaces the old list between the managed markers with an index embed. Existing session files keep their paths, and handwritten text outside the markers carries over. If you move the index job, update the shared config with `--daily-index --force` on its new computer.
 
 ## Not yet supported: request it
 

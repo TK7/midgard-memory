@@ -5,14 +5,14 @@
 Everything lives in your vault as Markdown:
 
 - your tenets and project memory, which you write and approve
-- one entry per Claude Code session: a short summary, never the full transcript
+- a short summary for each eligible Claude Code or local Codex session
 - weekly and quarterly review proposals
 
 The vault is on your computers, plus the private GitHub repo if you use the GitHub bridge or git-only.
 
 ## What leaves your computer
 
-- **Session summaries.** A redacted digest of each transcript goes to Claude through your own `claude` CLI (`claude -p`), the same service the session already used. Nothing goes to any other service.
+- **Session context and summaries.** The active coding client receives the relevant vault context. Midgard sends a redacted transcript digest through the corresponding CLI for summaries (`claude -p` or `codex exec`). If summarization fails, the basic entry is generated locally.
 - **GitHub.** Only if you set up the bridge or git-only. **Keep the memory repo private.** It holds how you work and what you're building.
 
 ## Secrets

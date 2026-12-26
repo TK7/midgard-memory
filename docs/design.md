@@ -20,7 +20,7 @@ An agent that writes its own long-term memory accumulates noise: one-off facts, 
 
 ## One file per session
 
-Writing every session into a shared daily file means two computers, or two cloud sessions, edit the same file at once, and sync tools make conflict copies. Instead, each session writes its own file and the daily note embeds them (`![[…]]`). It reads like one page with a section per session, and it can't conflict.
+Each Claude Code or Codex session writes its own file. Its name includes the client and a stable tag derived from the session ID. A later checkpoint or final summary can update the same file. One designated index computer collects the thread files and renders a separate generated index for each day. The daily note embeds that index alongside handwritten notes.
 
 ## Global vs project, with explicit overrides
 
@@ -32,11 +32,11 @@ Every session loads Memory files, so each line has a recurring cost. Caps (200 g
 
 ## Summaries happen after the session, in the background
 
-Claude Code gives end-of-session hooks very little time. The hook just queues a job, and a detached process summarizes the transcript with `claude -p`, with hooks disabled so it can't trigger itself. If the call fails, a basic entry is still written. Resumed sessions are dated by their latest stretch of work.
+The end hook queues a job. A detached process summarizes the transcript with `claude -p` or `codex exec`, with hooks disabled for the summarizer. If the call fails, a basic entry is still written. A resumed session updates its existing note when present. The latest stretch of work supplies the summary and the date for sessions with no prior note.
 
 ## Cloud sessions log as they go
 
-A cloud sandbox can stop without warning, so cloud sessions write and publish their entry at the end of each task instead of relying on an end-of-session hook. They only ever add files, so parallel pushes don't conflict.
+A cloud sandbox can stop without warning, so sessions can publish a checkpoint while work is in progress. Publishing uses an isolated Git worktree and commits the intended session path. If another session wins the push race, Midgard fetches and rebases its own commit. If Git can't merge a conflict on the same session file, the local checkpoint is still available for review and retry.
 
 ## Git data outside the vault, one sync computer
 

@@ -1,9 +1,12 @@
 import importlib.util
+import datetime as dt
 import json
 import os
 import re
 import subprocess
 import sys
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 
 import pytest
 
@@ -110,11 +113,14 @@ def test_session_end_writes_fallback_entry(env):
     ])
     env.midgard("session-end", "--claude", str(env.tmp / "no-such-claude"),
                 stdin=json.dumps({"session_id": "s1", "cwd": str(repo), "transcript_path": str(t)}))
-    [entry] = env.wait_for("2026-03-02/1400-app-*.md")
+    [entry] = env.wait_for("2026-03-02/app-claude-*.md")
     text = entry.read_text()
     assert 'logged_by: "auto-fallback"' in text and "src/login.ts" in text
     assert "ghp_abcdef" not in text and "supersecretvalue" not in text
-    assert "![[Daily/2026-03-02/" in (env.vault / "Daily" / "2026-03-02.md").read_text()
+    assert not (env.vault / "Daily" / "2026-03-02.md").exists()
+    env.midgard("daily", "--date", "2026-03-02")
+    assert "![[Daily/_indexes/2026-03-02]]" in (env.vault / "Daily" / "2026-03-02.md").read_text()
+    assert entry.stem in (env.vault / "Daily" / "_indexes" / "2026-03-02.md").read_text()
 
 
 def test_resumed_session_is_dated_by_latest_stretch(env):
@@ -126,7 +132,7 @@ def test_resumed_session_is_dated_by_latest_stretch(env):
     ])
     env.midgard("session-end", "--claude", str(env.tmp / "none"),
                 stdin=json.dumps({"session_id": "r1", "cwd": str(env.tmp), "transcript_path": str(t)}))
-    [entry] = env.wait_for("2026-03-10/0900-general-*.md")
+    [entry] = env.wait_for("2026-03-10/general-claude-*.md")
     assert "back again" in entry.read_text() and "old work" not in entry.read_text()
     assert not (env.vault / "Daily" / "2026-01-05").exists()
 
@@ -151,7 +157,8 @@ def test_checkpoint_is_replaced_by_summary(env):
     job.write_text(json.dumps({"session_id": "s2abcdef", "cwd": str(env.tmp), "transcript_path": str(t)}))
     env.midgard("summarize", str(job), "--claude", str(env.tmp / "none"))
     files = sorted(p.name for p in day.glob("*.md"))
-    assert len(files) == 1 and files[0] != "1400-general-s2abcdef.md"
+    assert files == ["1400-general-s2abcdef.md"]
+    assert 'logged_by: "auto-fallback"' in (day / files[0]).read_text()
 
 
 @pytest.mark.skipif(not POSIX, reason="shell stub for the claude CLI")
@@ -165,15 +172,15 @@ def test_summary_from_claude_cli(env):
     job = env.tmp / "job.json"
     job.write_text(json.dumps({"session_id": "s3", "cwd": str(env.tmp), "transcript_path": str(t)}))
     env.midgard("summarize", str(job), "--claude", str(stub))
-    [entry] = list((env.vault / "Daily" / "2026-03-02").glob("1400-general-login-fix.md"))
+    [entry] = list((env.vault / "Daily" / "2026-03-02").glob("general-claude-*.md"))
     text = entry.read_text()
     assert 'logged_by: "auto"' in text and "### Decisions" in text and "Use PKCE" in text
 
 
-def test_parse_claude_output(env):
+def test_parse_summary_output(env):
     m = load_module(env)
-    assert m.parse_claude_output("garbage") is None
-    title, slug, body = m.parse_claude_output("TITLE: A b\nSLUG: x y\n---BODY---\n## Goal\ng\n")
+    assert m.parse_summary_output("garbage") is None
+    title, slug, body = m.parse_summary_output("TITLE: A b\nSLUG: x y\n---BODY---\n## Goal\ng\n")
     assert title == "A b" and slug == "x-y" and body.startswith("### Goal")
 
 
@@ -224,7 +231,8 @@ def test_archive_moves_old_days(env):
     env.midgard("daily", "--date", "2020-01-01")
     assert "moved 1" in env.midgard("archive", "--days", "90").stdout
     moved = env.vault / "Archive" / "Daily" / "2020-01-01.md"
-    assert "![[Archive/Daily/2020-01-01/0900-x-y]]" in moved.read_text()
+    assert "![[Archive/Daily/_indexes/2020-01-01]]" in moved.read_text()
+    assert "![[Archive/Daily/2020-01-01/0900-x-y]]" in (moved.parent / "_indexes" / moved.name).read_text()
 
 
 def test_review_data_reports_caps_and_candidates(env):
@@ -260,13 +268,65 @@ def test_git_hub_publish_and_sync(env):
     # the sync computer pulls it and rebuilds the daily note
     env.midgard("git-sync")
     note = env.vault / "Daily" / "2026-03-02.md"
-    assert "![[Daily/2026-03-02/1400-app-cloud1]]" in note.read_text()
+    assert "![[Daily/_indexes/2026-03-02]]" in note.read_text()
+    index = env.vault / "Daily" / "_indexes" / "2026-03-02.md"
+    assert "![[Daily/2026-03-02/1400-app-cloud1]]" in index.read_text()
     log = subprocess.run(["git", "--git-dir", str(remote), "log", "--oneline", "main"], capture_output=True, text=True, env=env.env).stdout
     assert "daily notes" in log
     cfg = env.config()                       # another computer reading the same synced folder
     cfg["sync_host"] = "a-different-computer"
     (env.vault / "_system" / "config.json").write_text(json.dumps(cfg))
     assert "not the sync computer" in env.midgard("git-sync").stdout
+
+
+def test_concurrent_publish_leaves_daily_note_and_staged_files_alone(env):
+    env.init()
+    date = dt.datetime.now(dt.timezone.utc).date().isoformat()
+    daily = env.vault / "Daily" / f"{date}.md"
+    original = "## Notes\nKeep my handwritten note.\n\n## Threads\n<!-- threads:start -->\nOld index\n<!-- threads:end -->\n"
+    daily.write_text(original, encoding="utf-8")
+    remote = env.tmp / "remote.git"
+    env.git("init", "-q", "--bare", str(remote), cwd=env.tmp)
+    env.install("--git-sync", str(remote))
+    cloud = env.tmp / "attached-vault"
+    env.git("clone", "-q", str(remote), str(cloud), cwd=env.tmp)
+    (cloud / "unrelated.md").write_text("Still staged locally.\n", encoding="utf-8")
+    env.git("add", "unrelated.md", cwd=cloud)
+
+    def midgard(*args, body=""):
+        return subprocess.run([sys.executable, str(cloud / "_system" / "midgard.py"), *args], cwd=cloud,
+                              env=env.env, input=body, capture_output=True, encoding="utf-8", check=True).stdout
+
+    path = Path(midgard("thread-path", "--client", "claude", "--session-id", "same-id").strip())
+    path.parent.mkdir()
+    path.write_text("---\nproject: _general\nsession_id: same-id\n---\n### Decisions\n- Claude entry.\n",
+                    encoding="utf-8")
+    args = ("checkpoint", "--client", "codex", "--session-id", "same-id", "--title", "Codex entry", "--publish")
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        claude = pool.submit(midgard, "publish", str(path))
+        codex = pool.submit(midgard, *args, body="### Decisions\n- Codex entry.\n")
+        assert "published" in claude.result()
+        codex_path = Path(codex.result().splitlines()[0])
+
+    assert codex_path.parent == path.parent and codex_path != path
+    assert env.git("diff", "--cached", "--name-only", cwd=cloud) == "unrelated.md"
+    committed = env.git("ls-tree", "-r", "--name-only", "main", cwd=remote).splitlines()
+    assert {p.relative_to(cloud).as_posix() for p in (path, codex_path)} <= set(committed)
+    assert "unrelated.md" not in committed and not any("_indexes" in p for p in committed)
+    assert env.git("show", f"main:Daily/{date}.md", cwd=remote) == original.strip()
+
+    count = env.git("rev-list", "--count", "main", cwd=remote)
+    midgard("publish", str(codex_path))
+    assert env.git("rev-list", "--count", "main", cwd=remote) == count
+    env.midgard("git-sync")
+    assert "Keep my handwritten note." in daily.read_text(encoding="utf-8")
+    index = (env.vault / "Daily" / "_indexes" / f"{date}.md").read_text(encoding="utf-8")
+    assert all(p.stem in index for p in (path, codex_path))
+    after_migration = daily.read_bytes()
+    midgard(*args, body="### Decisions\n- Updated Codex entry.\n")
+    env.midgard("git-sync")
+    assert daily.read_bytes() == after_migration
+    assert "Updated Codex entry" in (env.vault / codex_path.relative_to(cloud)).read_text(encoding="utf-8")
 
 
 def test_second_sync_computer_is_refused(env):
