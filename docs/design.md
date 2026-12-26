@@ -32,7 +32,7 @@ Every session loads Memory files, so each line has a recurring cost. Caps (200 g
 
 ## Summaries happen after the session, in the background
 
-Claude Code gives end-of-session hooks very little time. The hook just queues a job, and a detached process summarizes the transcript with `claude -p`, with hooks disabled so it can't trigger itself. If the call fails, a basic entry is still written. Resumed sessions are dated by their latest stretch of work.
+Claude Code and Vibe give end-of-session hooks very little time. The hook just queues a job, and a detached process summarizes the transcript with the host agent's own CLI (`claude -p`, or `vibe -p --stdin` for Mistral's Vibe), with hooks disabled so it can't trigger itself. If the call fails, a basic entry is still written. Resumed sessions are dated by their latest stretch of work.
 
 ## Cloud sessions log as they go
 

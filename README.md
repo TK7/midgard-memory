@@ -1,8 +1,8 @@
 # Midgard
 
-**Long-term memory for Claude Code, kept in an Obsidian vault you own.**
+**Long-term memory for Claude Code and Mistral's Vibe, kept in an Obsidian vault you own.**
 
-Every Claude Code session starts from zero. Midgard gives each session the context it needs: your standing preferences, what this project is and how it's built, and what was decided and left open last time. Every session also leaves a short, readable entry behind. It's all plain Markdown in an Obsidian vault, so you can read it, edit it, search it and keep it forever.
+Every agent session starts from zero. Midgard gives each session the context it needs: your standing preferences, what this project is and how it's built, and what was decided and left open last time. Every session also leaves a short, readable entry behind. It's all plain Markdown in an Obsidian vault, so you can read it, edit it, search it and keep it forever.
 
 ```
                     ┌──────────────── Obsidian vault ("Midgard") ────────────────┐
@@ -18,10 +18,10 @@ Every Claude Code session starts from zero. Midgard gives each session the conte
 
 ## What you get
 
-- **Session memory with no copy-pasting.** A SessionStart hook loads the global tenets, the current project's memory, and recent decisions and open items. The project is detected from the repo's git remote.
-- **An automatic log of every session.** When a session ends, a detached process summarizes it with `claude -p` into Goal / Done / Decisions / Open items / Files touched / Tenet candidates. Common secret formats are redacted first.
+- **Session memory with no copy-pasting.** A SessionStart hook loads the global tenets, the current project's memory, and recent decisions and open items. The project is detected from the repo's git remote. Works with Claude Code and Mistral's Vibe.
+- **An automatic log of every session.** When a session ends, a detached process summarizes it with the agent's own CLI (`claude -p` or `vibe -p`) into Goal / Done / Decisions / Open items / Files touched / Tenet candidates. Common secret formats are redacted first.
 - **One file per session.** Two computers, or ten cloud sessions, never write the same file, so nothing conflicts. Each day's note embeds that day's sessions.
-- **Curated, not bloated.** Claude never edits your Memory files on its own. It proposes tenet candidates, a weekly review turns them into checkboxes, and you approve what sticks. A quarterly review looks for contradictions, unused tenets and duplicates. Files have line caps.
+- **Curated, not bloated.** The agent never edits your Memory files on its own. It proposes tenet candidates, a weekly review turns them into checkboxes, and you approve what sticks. A quarterly review looks for contradictions, unused tenets and duplicates. Files have line caps.
 - **Works with Claude Code on the web.** A small kit in each repo lets cloud sessions clone the vault from a private GitHub repo, load it, and push their entries back. One computer syncs the vault with GitHub every 5 minutes.
 - **Plain files, standard library.** Python 3.10+, no dependencies. The test suite runs on macOS, Windows and Linux.
 
@@ -44,6 +44,7 @@ Full guide: **[docs/quickstart.md](docs/quickstart.md)**
 | --- | --- |
 | [Quickstart](docs/quickstart.md) | Install in about 10 minutes |
 | [Walkthrough: local Claude Code](docs/walkthrough-local.md) | Mac, Windows, Linux: hooks, `/log`, what a session leaves behind |
+| [Walkthrough: local Vibe (Mistral)](docs/walkthrough-vibe.md) | Wiring Vibe hooks, skills, and what a Vibe session leaves behind |
 | [Walkthrough: Claude Code on the web](docs/walkthrough-cloud.md) | The GitHub bridge and the repo kit |
 | [Walkthrough: reviews and `/promote`](docs/walkthrough-reviews.md) | Turning tenet candidates into tenets |
 | [Walkthrough: adding projects](docs/walkthrough-projects.md) | `onboard`, the registry, project memory |
@@ -54,7 +55,7 @@ Full guide: **[docs/quickstart.md](docs/quickstart.md)**
 
 ## Status
 
-Version 0.1. The author uses it daily with Obsidian Sync, a Mac as the sync computer, and Claude Code on the web. Other sync setups are covered in [sync options](docs/sync-options.md). Issues and pull requests are welcome; see [CONTRIBUTING](CONTRIBUTING.md).
+Version 0.1. The author uses it daily with Obsidian Sync, a Mac as the sync computer, and Claude Code on the web. Local sessions also work with Mistral's Vibe. Other sync setups are covered in [sync options](docs/sync-options.md). Issues and pull requests are welcome; see [CONTRIBUTING](CONTRIBUTING.md).
 
 ## Credit
 

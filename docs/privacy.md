@@ -5,14 +5,14 @@
 Everything lives in your vault as Markdown:
 
 - your tenets and project memory, which you write and approve
-- one entry per Claude Code session: a short summary, never the full transcript
+- one entry per agent session (Claude Code, Vibe): a short summary, never the full transcript
 - weekly and quarterly review proposals
 
 The vault is on your computers, plus the private GitHub repo if you use the GitHub bridge or git-only.
 
 ## What leaves your computer
 
-- **Session summaries.** A redacted digest of each transcript goes to Claude through your own `claude` CLI (`claude -p`), the same service the session already used. Nothing goes to any other service.
+- **Session summaries.** A redacted digest of each transcript goes to the host agent's own service through its own CLI (`claude -p`, or `vibe -p` for Mistral's Vibe), the same service the session already used. Nothing goes to any other service.
 - **GitHub.** Only if you set up the bridge or git-only. **Keep the memory repo private.** It holds how you work and what you're building.
 
 ## Secrets
