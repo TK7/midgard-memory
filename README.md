@@ -1,8 +1,8 @@
 # Midgard
 
-**Long-term memory for Claude Code, kept in an Obsidian vault you own.**
+**Long-term memory for coding agents (Claude Code, Gemini CLI, Antigravity, and more), kept in an Obsidian vault you own.**
 
-Every Claude Code session starts from zero. Midgard gives each session the context it needs: your standing preferences, what this project is and how it's built, and what was decided and left open last time. Every session also leaves a short, readable entry behind. It's all plain Markdown in an Obsidian vault, so you can read it, edit it, search it and keep it forever.
+Every coding agent session starts from zero. Midgard gives each session the context it needs: your standing preferences, what this project is and how it's built, and what was decided and left open last time. Every session also leaves a short, readable entry behind. It's all plain Markdown in an Obsidian vault, so you can read it, edit it, search it and keep it forever.
 
 ```
                     ┌──────────────── Obsidian vault ("Midgard") ────────────────┐
@@ -11,18 +11,18 @@ Every Claude Code session starts from zero. Midgard gives each session the conte
                     │ Daily/…                 last 3 threads: decisions, open items│
                     └──────────────────────────────────────────────────────────────┘
  session ends   ──▶  a summary is written to Daily/2026-03-02/1416-app-login-fix.md
-                     and embedded in that day's note
+   (or /log)         and embedded in that day's note
  every week     ──▶  a review proposes which tenet candidates become tenets;
                      you tick boxes, `/promote` applies them
 ```
 
 ## What you get
 
-- **Session memory with no copy-pasting.** A SessionStart hook loads the global tenets, the current project's memory, and recent decisions and open items. The project is detected from the repo's git remote.
-- **An automatic log of every session.** When a session ends, a detached process summarizes it with `claude -p` into Goal / Done / Decisions / Open items / Files touched / Tenet candidates. Common secret formats are redacted first.
-- **One file per session.** Two computers, or ten cloud sessions, never write the same file, so nothing conflicts. Each day's note embeds that day's sessions.
-- **Curated, not bloated.** Claude never edits your Memory files on its own. It proposes tenet candidates, a weekly review turns them into checkboxes, and you approve what sticks. A quarterly review looks for contradictions, unused tenets and duplicates. Files have line caps.
-- **Works with Claude Code on the web.** A small kit in each repo lets cloud sessions clone the vault from a private GitHub repo, load it, and push their entries back. One computer syncs the vault with GitHub every 5 minutes.
+- **Session memory with no copy-pasting.** A `SessionStart` hook loads the global tenets, the current project's memory, and recent decisions and open items for Claude Code, Gemini CLI, and Antigravity. The project is detected from the repo's git remote.
+- **Automatic or explicit session logs.** Claude Code and Gemini CLI summarize finished sessions in the background via a configurable CLI backend (`claude`, `gemini`, `auto`, or custom backends in `config.json`). Antigravity uses explicit `/log` (`midgard-log` skill) and end-of-task logging. Common secret formats are redacted first.
+- **One file per session, conflict-safe across agents.** Each session writes its own file (`agent` + session id / random tag), never another session's file. Local `Daily/YYYY-MM-DD.md` rebuilds use a cross-platform lock and atomic replace; cloud/remote sessions only publish thread files and never edit daily notes directly.
+- **Curated, not bloated.** Agents never edit your Memory files on their own. They propose tenet candidates, a weekly review turns them into checkboxes, and you approve what sticks. A quarterly review looks for contradictions, unused tenets and duplicates. Files have line caps.
+- **Works in cloud and remote sessions.** A multi-agent repo kit (`.claude/`, `.agents/`, `.gemini/`, `CLAUDE.md`, `AGENTS.md`) lets cloud sessions use an attached vault repo or clone it from GitHub, load context, and publish thread entries back. One computer syncs the vault with GitHub every 5 minutes.
 - **Plain files, standard library.** Python 3.10+, no dependencies. The test suite runs on macOS, Windows and Linux.
 
 ## Quick start
@@ -30,11 +30,12 @@ Every Claude Code session starts from zero. Midgard gives each session the conte
 1. Copy the `vault/` folder from this repo to where you keep Obsidian vaults, and open it in Obsidian.
 2. In a terminal, from the vault folder:
    ```
-   python3 _system/install.py --init      # your name, the GitHub repo for the vault, timezone
-   python3 _system/install.py             # wires Claude Code on this computer
+   python3 _system/install.py --init               # your name, the GitHub repo for the vault, timezone
+   python3 _system/install.py --target all         # wires Claude Code, Gemini CLI, and Antigravity
+   # or pick specific agents: --target claude | --target gemini,antigravity
    ```
 3. In each project repo, register it: `python3 <vault>/_system/midgard.py onboard my-app --repo .`
-4. Start Claude Code in that repo and ask *"What Midgard project is this?"*
+4. Start a session in that repo and ask *"What Midgard project is this?"*
 
 Full guide: **[docs/quickstart.md](docs/quickstart.md)**
 

@@ -1,0 +1,11 @@
+{
+  "midgard": {
+    "SessionStart": [
+      {
+        "type": "command",
+        "command": "bash ./midgard-start.sh antigravity",
+        "timeout": 60
+      }
+    ]
+  }
+}

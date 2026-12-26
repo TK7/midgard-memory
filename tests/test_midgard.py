@@ -310,3 +310,179 @@ def test_init_can_add_memory_repo_later(env):
     assert "{{MEMORY_REPO}}" in kit.read_text()
     env.install("--init", "--memory-repo", "alex/memory")
     assert "alex/memory" in kit.read_text() and env.config()["memory_repo"] == "alex/memory"
+
+
+# ------------------------------------------------------------------ multi-agent (Gemini CLI + Antigravity + custom backends)
+
+def test_install_wires_gemini_and_antigravity_and_uninstalls(env):
+    env.init()
+    gd = env.home / ".gemini"
+    gd.mkdir()
+    (gd / "settings.json").write_text(json.dumps({"hooks": {"BeforeTool": [{"hooks": [{"type": "command", "command": "y"}]}]}}))
+    env.install("--target", "all")
+
+    # Gemini CLI wiring
+    gsettings = json.loads((gd / "settings.json").read_text())
+    assert "BeforeTool" in gsettings["hooks"]
+    assert "session-start --agent gemini" in json.dumps(gsettings["hooks"]["SessionStart"])
+    assert "session-end --agent gemini" in json.dumps(gsettings["hooks"]["SessionEnd"])
+    assert "@" in (gd / "GEMINI.md").read_text() and "Alex" in (gd / "GEMINI.md").read_text()
+    log_toml = (gd / "commands" / "log.toml").read_text()
+    assert "# midgard" in log_toml and "{{args}}" in log_toml
+
+    # Antigravity plugin wiring
+    plugin = gd / "config" / "plugins" / "midgard"
+    assert json.loads((plugin / "plugin.json").read_text())["name"] == "midgard"
+    ahooks = json.loads((plugin / "hooks.json").read_text())
+    assert "session-start --agent antigravity" in json.dumps(ahooks["midgard"]["SessionStart"])
+    assert "Stop" not in ahooks["midgard"]
+    assert "@[Midgard Global Memory]" in (plugin / "rules" / "AGENTS.md").read_text()
+    assert (plugin / "skills" / "midgard-log" / "SKILL.md").exists()
+    assert (plugin / "skills" / "midgard-promote" / "SKILL.md").exists()
+    assert (plugin / "skills" / "midgard-register-project" / "SKILL.md").exists()
+
+    # Rerun is idempotent
+    out = env.install("--target", "all").stdout
+    assert "unchanged" in out and "wrote" not in out
+
+    # Uninstall removes Midgard wiring cleanly
+    env.install("--target", "all", "--uninstall")
+    gsettings = json.loads((gd / "settings.json").read_text())
+    assert "midgard.py" not in json.dumps(gsettings) and "BeforeTool" in gsettings["hooks"]
+    assert not (gd / "commands" / "log.toml").exists()
+    assert not plugin.exists()
+
+
+def test_session_start_antigravity_protojson_and_autodetect(env):
+    env.init()
+    repo = env.make_repo("app", "git@github.com:Alex/App.git")
+    env.midgard("register", "app", "--path", str(repo))
+    payload = {
+        "conversationId": "conv-99887766",
+        "workspacePaths": [str(repo)],
+        "cwd": str(repo),
+    }
+    r = env.midgard("session-start", stdin=json.dumps(payload))
+    out = json.loads(r.stdout)
+    assert "injectSteps" in out and "hookSpecificOutput" not in out
+    msg = out["injectSteps"][0]["systemMessage"]["systemMessage"]
+    assert "Midgard project for this session: app" in msg
+    assert "agent: antigravity" in msg
+    assert "conv-998" in msg
+    assert "when asked to /log" in msg
+
+
+def test_session_start_gemini_cli(env):
+    env.init()
+    repo = env.make_repo("app", "https://github.com/alex/app.git")
+    env.midgard("register", "app", "--path", str(repo))
+    r = env.midgard("session-start", "--agent", "gemini",
+                    stdin=json.dumps({"session_id": "gem12345", "cwd": str(repo)}))
+    ctx = json.loads(r.stdout)["hookSpecificOutput"]["additionalContext"]
+    assert "Midgard project for this session: app" in ctx
+    assert "agent: gemini" in ctx
+
+
+@pytest.mark.skipif(not POSIX, reason="shell stub for CLI backend")
+def test_gemini_transcript_and_backend_stub(env):
+    env.init()
+    stub = env.tmp / "gemini"
+    stub.write_text("#!/bin/sh\ncat >/dev/null\nprintf 'TITLE: Gemini sync\\nSLUG: gemini sync\\n---BODY---\\n"
+                    "## Goal\\nSync memory.\\n\\n## Decisions\\n- Use gemini -p\\n\\n## Open items\\n- [ ] test\\n'\n")
+    stub.chmod(0o755)
+    t = env.tmp / "gemini-session.json"
+    t.write_text(json.dumps({
+        "cwd": str(env.tmp),
+        "messages": [
+            {"type": "user", "timestamp": "2026-03-04T15:00:00Z", "content": "Add Gemini support"},
+            {"type": "gemini", "timestamp": "2026-03-04T15:05:00Z", "content": "Updating files",
+             "toolCalls": [{"name": "write_file", "args": {"file_path": "src/gem.py"}}]},
+            {"type": "user", "timestamp": "2026-03-04T15:10:00Z", "content": "Looks good"},
+        ],
+    }))
+    job = env.tmp / "job.json"
+    job.write_text(json.dumps({"session_id": "g1", "agent": "gemini", "cwd": str(env.tmp), "transcript_path": str(t)}))
+    env.midgard("summarize", str(job), "--backend", "gemini", "--cli", str(stub), "--agent", "gemini")
+    [entry] = list((env.vault / "Daily" / "2026-03-04").glob("1500-general-gemini-sync.md"))
+    text = entry.read_text()
+    assert 'agent: "gemini"' in text and 'logged_by: "auto"' in text and "Use gemini -p" in text
+
+
+@pytest.mark.skipif(not POSIX, reason="shell stub for custom CLI backend")
+def test_custom_backend_in_config(env):
+    env.init()
+    stub = env.tmp / "codex"
+    stub.write_text("#!/bin/sh\ncat >/dev/null\nprintf 'TITLE: Codex run\\nSLUG: codex run\\n---BODY---\\n"
+                    "## Goal\\nTest custom backend.\\n\\n## Decisions\\n- None.\\n'\n")
+    stub.chmod(0o755)
+    cfg = env.config()
+    cfg["summary_backend"] = "codex"
+    cfg["custom_backends"] = {"codex": {"bin": str(stub), "summarize": ["{cli}", "exec", "{prompt}"]}}
+    (env.vault / "_system" / "config.json").write_text(json.dumps(cfg))
+    t = env.transcript([user("run codex", "2026-03-05T11:00:00Z"), user("done", "2026-03-05T11:10:00Z")])
+    job = env.tmp / "job.json"
+    job.write_text(json.dumps({"session_id": "cx1", "agent": "codex", "cwd": str(env.tmp), "transcript_path": str(t)}))
+    env.midgard("summarize", str(job), "--backend", "codex")
+    [entry] = list((env.vault / "Daily" / "2026-03-05").glob("1100-general-codex-run.md"))
+    assert 'agent: "codex"' in entry.read_text() and "Test custom backend." in entry.read_text()
+
+
+@pytest.mark.skipif(not POSIX, reason="repo-kit hook is a bash script")
+def test_multi_agent_repo_kit_attached_vault(env):
+    env.init(repo="alex/midgard")
+    repo = env.make_repo("app", "https://github.com/alex/app.git")
+    env.register("github.com/alex/app", "app")
+    env.midgard("install-kit", "--repo", str(repo))
+    assert (repo / ".agents" / "midgard-start.sh").exists()
+    assert (repo / ".agents" / "hooks.json").exists()
+    assert (repo / "AGENTS.md").exists()
+    assert (repo / ".gemini" / "settings.json").exists()
+    assert "already up to date" in env.midgard("install-kit", "--repo", str(repo)).stdout
+
+    # Simulate attached vault at $HOME/alex/midgard (Antigravity project resource workflow)
+    attached = env.home / "alex" / "midgard"
+    attached.parent.mkdir(parents=True)
+    env.git("init", "-q", cwd=env.vault)
+    import shutil as _shutil
+    _shutil.copytree(env.vault, attached)
+    r = subprocess.run(
+        ["bash", str(repo / ".agents" / "midgard-start.sh"), "antigravity"],
+        input=json.dumps({"conversationId": "ag-12345678", "workspacePaths": [str(repo)]}),
+        capture_output=True, text=True, env=env.env,
+    )
+    out = json.loads(r.stdout)
+    msg = out["injectSteps"][0]["systemMessage"]["systemMessage"]
+    assert "Midgard project for this session: app" in msg and "Global memory" in msg
+
+    # If local Antigravity plugin is installed, repo-kit hook exits silently to avoid double-loading
+    plugin_hooks = env.home / ".gemini" / "config" / "plugins" / "midgard" / "hooks.json"
+    plugin_hooks.parent.mkdir(parents=True, exist_ok=True)
+    plugin_hooks.write_text("{}")
+    r_local = subprocess.run(
+        ["bash", str(repo / ".agents" / "midgard-start.sh"), "antigravity"],
+        input="{}", capture_output=True, text=True, env=env.env,
+    )
+    assert r_local.stdout == ""
+
+
+def test_thread_path_unique_and_daily_lock_safe(env):
+    env.init()
+    p1 = env.midgard("thread-path", "--agent", "claude").stdout.strip()
+    p2 = env.midgard("thread-path", "--agent", "antigravity").stdout.strip()
+    assert p1 != p2 and "-claude-" in p1 and "-antigravity-" in p2
+
+    # Stale lock file should be recovered automatically
+    lock = env.home / ".midgard" / "daily.lock"
+    lock.parent.mkdir(parents=True, exist_ok=True)
+    lock.write_text("99999")
+    old_t = os.path.getmtime(lock) - 120
+    os.utime(lock, (old_t, old_t))
+    day = env.vault / "Daily" / "2026-03-06"
+    day.mkdir(parents=True)
+    (day / "1000-app-claude.md").write_text("c")
+    (day / "1000-app-antigravity.md").write_text("a")
+    env.midgard("daily", "--date", "2026-03-06")
+    note = (env.vault / "Daily" / "2026-03-06.md").read_text()
+    assert "![[Daily/2026-03-06/1000-app-claude]]" in note
+    assert "![[Daily/2026-03-06/1000-app-antigravity]]" in note
+    assert not lock.exists()
